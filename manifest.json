@@ -1,0 +1,9 @@
+{
+  "id": "agent-canvas",
+  "name": "Agent Canvas",
+  "version": "0.2.0",
+  "minAppVersion": "1.5.0",
+  "description": "Converse with coding agents on the native Canvas: comm: cards become threads, agents draw plans, notes and decisions with semantic colours.",
+  "author": "jishnu",
+  "isDesktopOnly": true
+}
