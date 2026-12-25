@@ -1,0 +1,5 @@
+# Personal data written by the plugin: access token, chats, vault paths
+data.json
+mcp.json
+prompt-history.json
+prompt-history.json.*.bak
