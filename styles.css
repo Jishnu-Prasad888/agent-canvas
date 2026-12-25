@@ -181,6 +181,7 @@
 
 /* ---- per-canvas agent access ---- */
 .ac-canvas-settings .ac-wide-input { width: 100%; min-width: 280px; font-family: var(--font-monospace); font-size: var(--font-ui-small); }
+.ac-canvas-settings .setting-item-control:has(textarea) { flex-direction: column; align-items: flex-end; }
 .ac-perm-desc { margin: -4px 0 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 .ac-perm-danger { color: rgb(var(--color-red-rgb)); }
 .ac-path-bad { margin: 4px 0; font-size: var(--font-ui-smaller); color: rgb(var(--color-red-rgb)); }
@@ -231,6 +232,9 @@ textarea.ac-prompt-box {
 .ac-prompt-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ac-prompt-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px; user-select: text; }
 .ac-prompt-list .ac-empty { padding: 12px 0; }
+.ac-prompt-list .ac-panel-item:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
+.ac-prompt-who { display: flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; }
+.ac-prompt-who .ac-logo, .ac-prompt-who .ac-logo svg { width: 14px; height: 14px; }
 .ac-prompt-entry { padding: 10px 0; }
 .ac-prompt-entry + .ac-prompt-entry { border-top: 1px solid var(--background-modifier-border); }
 .ac-prompt-text { font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }

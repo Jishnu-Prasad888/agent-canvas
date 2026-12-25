@@ -562,47 +562,81 @@ var AskModal = class extends import_obsidian2.Modal {
     this.contentEl.empty();
   }
 };
-var CanvasSettingsModal = class extends import_obsidian2.Modal {
-  constructor(app, plugin, canvasPath) {
+var AccessSettingsModal = class extends import_obsidian2.Modal {
+  /** scope "canvas": settings of one file. scope "folder": settings every canvas in the folder and its sub-folders inherits. */
+  constructor(app, plugin, path2, scope = "canvas") {
     super(app);
     this.plugin = plugin;
-    this.canvasPath = canvasPath;
-    this.cfg = structuredClone(plugin.settings.canvasConfig[canvasPath] ?? {});
+    this.path = path2;
+    this.isFolder = scope === "folder";
+    this.map = this.isFolder ? plugin.settings.folderConfig : plugin.settings.canvasConfig;
+    this.cfg = structuredClone(this.map[path2] ?? {});
   }
   onOpen() {
     const s = this.plugin.settings;
+    const inh = inheritedAccess(s, this.path);
     const { contentEl } = this;
-    this.titleEl.setText(`Agent access \xB7 ${this.canvasPath.split("/").pop()?.replace(/\.canvas$/, "")}`);
+    const permLabel = (id) => PERMISSIONS.find((p) => p.id === id)?.label ?? id;
+    /** "value (from folder X)" for what applies when a field is left empty. */
+    const inherited = (field, value) => `${value} (${inh.from[field] ? `from folder \u201C${inh.from[field]}\u201D` : "plugin default"})`;
+    const name = this.path.split("/").pop()?.replace(/\.canvas$/, "");
+    this.titleEl.setText(`Agent access \xB7 ${this.isFolder ? "folder " : ""}${name}`);
     contentEl.addClass("ac-canvas-settings");
-    contentEl.createEl("p", { cls: "setting-item-description", text: "What agents can use when you chat with them on this canvas. Empty fields use the defaults from the plugin settings." });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: this.isFolder ? "Used by every canvas in this folder and its sub-folders. A sub-folder or a canvas with its own settings overrides them for itself. Empty fields are inherited from the folder above, then from the plugin settings." : "Only for this file. Empty fields are inherited from its folder, then from the plugin settings."
+    });
     const status = contentEl.createDiv({ cls: "ac-path-status" });
     const check = () => {
       status.empty();
       const bad = [this.cfg.cwd, ...this.cfg.dirs ?? []].filter((p) => !!p && !fs.existsSync(p));
       if (bad.length) status.createDiv({ cls: "ac-path-bad", text: `Not found: ${bad.join(", ")}` });
     };
-    new import_obsidian2.Setting(contentEl).setName("Project folder").setDesc(`Where the agent runs, e.g. your code repository. It reads code and the repo's CLAUDE.md from here. Default: ${s.defaultCwd || "the vault folder"}`).addText((t) => {
-      t.setPlaceholder("/home/me/code/my-app").setValue(this.cfg.cwd ?? "").onChange((v) => {
+    let showUrl = () => {
+    };
+    new import_obsidian2.Setting(contentEl).setName("Project folder").setDesc(`Where the agent runs, e.g. your code repository. It reads code and the repo's CLAUDE.md from here. Inherited: ${inherited("cwd", inh.cwd || s.defaultCwd || "the vault folder")}`).addText((t) => {
+      t.setPlaceholder(inh.cwd || s.defaultCwd || "/home/me/code/my-app").setValue(this.cfg.cwd ?? "").onChange((v) => {
         this.cfg.cwd = v.trim() || void 0;
         check();
+        showUrl();
       });
       t.inputEl.addClass("ac-wide-input");
     });
-    new import_obsidian2.Setting(contentEl).setName("Extra folders and repositories").setDesc("One absolute path per line: other repos, docs or data folders the agent may also use.").addTextArea((t) => {
+    const urlSetting = new import_obsidian2.Setting(contentEl).setName("Repository URL").addText((t) => {
+      t.setPlaceholder("https://github.com/me/my-app").setValue(this.cfg.repoUrl ?? "").onChange((v) => {
+        this.cfg.repoUrl = v.trim() || void 0;
+      });
+      t.inputEl.addClass("ac-wide-input");
+    });
+    showUrl = () => {
+      const url = mergeAccess(inh, { cwd: this.cfg.cwd }).repoUrl;
+      urlSetting.setDesc(`Optional. Told to the agent so it can refer to the repository; nothing is cloned. Inherited: ${url ? inherited("repoUrl", url) : "none"}`);
+    };
+    showUrl();
+    let dirsArea;
+    const parseDirs = () => dirsArea.getValue().split("\n").map((x) => x.trim()).filter(Boolean);
+    new import_obsidian2.Setting(contentEl).setName("Extra folders and repositories").setDesc(`One absolute path per line: other repos, docs or data folders the agent may also use. Inherited: ${inherited("dirs", inh.dirs?.join(", ") || "none")}`).addDropdown((d) => {
+      d.addOption("", "Inherit").addOption("own", "Own list").setValue(this.cfg.dirs ? "own" : "").onChange((v) => {
+        this.cfg.dirs = v ? this.cfg.dirs ?? parseDirs() : void 0;
+        dirsArea.setDisabled(!v);
+        check();
+      });
+    }).addTextArea((t) => {
+      dirsArea = t;
       t.inputEl.rows = 4;
       t.inputEl.addClass("ac-wide-input");
-      t.setPlaceholder("/home/me/code/shared-lib\n/home/me/docs/api-specs").setValue((this.cfg.dirs ?? []).join("\n")).onChange((v) => {
-        const dirs = v.split("\n").map((x) => x.trim()).filter(Boolean);
-        this.cfg.dirs = dirs.length ? dirs : void 0;
+      t.setPlaceholder("/home/me/code/shared-lib\n/home/me/docs/api-specs").setValue((this.cfg.dirs ?? inh.dirs ?? []).join("\n")).setDisabled(!this.cfg.dirs).onChange(() => {
+        this.cfg.dirs = parseDirs();
         check();
       });
     });
-    new import_obsidian2.Setting(contentEl).setName("Let agents read this vault's notes").setDesc(`Adds the vault folder to the allowed folders. Default: ${s.defaultIncludeVault ? "on" : "off"}.`).addDropdown((d) => d.addOption("", "Default").addOption("yes", "Yes").addOption("no", "No").setValue(this.cfg.includeVault === void 0 ? "" : this.cfg.includeVault ? "yes" : "no").onChange((v) => {
+    new import_obsidian2.Setting(contentEl).setName("Let agents read this vault's notes").setDesc(`Adds the vault folder to the allowed folders. Inherited: ${inherited("includeVault", inh.includeVault ?? s.defaultIncludeVault ? "on" : "off")}`).addDropdown((d) => d.addOption("", "Inherit").addOption("yes", "Yes").addOption("no", "No").setValue(this.cfg.includeVault === void 0 ? "" : this.cfg.includeVault ? "yes" : "no").onChange((v) => {
       this.cfg.includeVault = v === "" ? void 0 : v === "yes";
     }));
     const permDesc = contentEl.createDiv();
-    new import_obsidian2.Setting(contentEl).setName("Permission").setDesc("What the agent may do in these folders.").addDropdown((d) => {
-      d.addOption("", `Default (${PERMISSIONS.find((p) => p.id === s.defaultPermission)?.label})`);
+    const inhPerm = inh.permission ?? s.defaultPermission;
+    new import_obsidian2.Setting(contentEl).setName("Permission").setDesc(`What the agent may do in these folders. Inherited: ${inherited("permission", permLabel(inhPerm))}`).addDropdown((d) => {
+      d.addOption("", `Inherit (${permLabel(inhPerm)})`);
       for (const p of PERMISSIONS) d.addOption(p.id, p.label);
       d.setValue(this.cfg.permission ?? "").onChange((v) => {
         this.cfg.permission = v || void 0;
@@ -611,7 +645,7 @@ var CanvasSettingsModal = class extends import_obsidian2.Modal {
     });
     const showPerm = () => {
       permDesc.empty();
-      const id = this.cfg.permission ?? s.defaultPermission;
+      const id = this.cfg.permission ?? inhPerm;
       const p = PERMISSIONS.find((x) => x.id === id);
       permDesc.createDiv({ cls: `ac-perm-desc ${id === "full" ? "ac-perm-danger" : ""}`, text: `${p.label}: ${p.desc}` });
     };
@@ -619,20 +653,23 @@ var CanvasSettingsModal = class extends import_obsidian2.Modal {
     showPerm();
     contentEl.appendChild(status);
     check();
-    new import_obsidian2.Setting(contentEl).addButton((b) => b.setButtonText("Reset to defaults").onClick(async () => {
-      delete s.canvasConfig[this.canvasPath];
+    const what = this.isFolder ? "Canvases in this folder" : "This canvas";
+    new import_obsidian2.Setting(contentEl).addButton((b) => b.setButtonText("Clear (inherit everything)").onClick(async () => {
+      delete this.map[this.path];
       await this.plugin.saveSettings();
       this.close();
-      new import_obsidian2.Notice("This canvas now uses the default agent access.");
+      new import_obsidian2.Notice(`${what} now ${this.isFolder ? "use" : "uses"} the inherited agent access.`);
+      this.plugin.updateEyeActions();
     })).addButton((b) => b.setButtonText("Save").setCta().onClick(async () => {
       const clean = Object.fromEntries(Object.entries(this.cfg).filter(([, v]) => v !== void 0));
-      if (Object.keys(clean).length) s.canvasConfig[this.canvasPath] = clean;
-      else delete s.canvasConfig[this.canvasPath];
+      if (Object.keys(clean).length) this.map[this.path] = clean;
+      else delete this.map[this.path];
       await this.plugin.saveSettings();
       this.close();
-      const a = this.plugin.threads.accessFor(this.canvasPath);
-      new import_obsidian2.Notice(`Agents on this canvas: ${PERMISSIONS.find((p) => p.id === a.permission)?.label.toLowerCase()} in ${a.cwd}${a.dirs.length ? ` (+${a.dirs.length} folder${a.dirs.length > 1 ? "s" : ""})` : ""}`);
+      const a = this.plugin.threads.accessFor(this.path);
+      new import_obsidian2.Notice(`${what}: ${permLabel(a.permission).toLowerCase()} in ${a.cwd}${a.dirs.length ? ` (+${a.dirs.length} folder${a.dirs.length > 1 ? "s" : ""})` : ""}`);
       this.plugin.onThreadsChanged();
+      this.plugin.updateEyeActions();
     }));
   }
   onClose() {
@@ -647,6 +684,43 @@ var PERMISSIONS = [
   { id: "edit", label: "Can edit files", desc: "May edit and create files in the allowed folders (no shell commands)." },
   { id: "full", label: "Full access", desc: "Edits and shell commands without asking. Only for folders you trust." }
 ];
+var ACCESS_FIELDS = ["cwd", "repoUrl", "dirs", "includeVault", "permission"];
+/** Apply one level's own settings over what it inherits. `from` says which folder each field came from. */
+function mergeAccess(base, own, source) {
+  const out = { ...base, from: { ...base.from } };
+  // Another project folder is another repository: don't keep the parent's URL for it.
+  const bare = (p) => p?.replace(/[\\/]+$/, "");
+  if (own?.cwd && bare(own.cwd) !== bare(base.cwd)) {
+    delete out.repoUrl;
+    delete out.from.repoUrl;
+  }
+  for (const k of ACCESS_FIELDS) if (own?.[k] !== void 0) {
+    out[k] = own[k];
+    out.from[k] = source;
+  }
+  return out;
+}
+/** What a canvas or folder gets from the folders above it, nearest folder winning per field. Its own settings are not included. */
+function inheritedAccess(settings, path2) {
+  const parts = path2.split("/");
+  let out = { from: {} };
+  for (let i = 1; i < parts.length; i++) {
+    const folder = parts.slice(0, i).join("/");
+    out = mergeAccess(out, settings.folderConfig[folder], folder);
+  }
+  return out;
+}
+/** Move settings along when a file or folder (with everything in it) is renamed. Returns true if anything moved. */
+function renameAccess(map, from, to) {
+  let moved = false;
+  for (const key of Object.keys(map)) {
+    if (key !== from && !key.startsWith(from + "/")) continue;
+    map[to + key.slice(from.length)] = map[key];
+    delete map[key];
+    moved = true;
+  }
+  return moved;
+}
 var DEFAULT_AGENTS = [
   {
     id: "claude",
@@ -717,6 +791,7 @@ function defaultSettings() {
     defaultPermission: "read",
     defaultIncludeVault: true,
     canvasConfig: {},
+    folderConfig: {},
     timeoutMinutes: 15,
     extraPath: "",
     maxContextChars: 6e3
@@ -782,7 +857,7 @@ var AgentCanvasSettingTab = class extends import_obsidian3.PluginSettingTab {
     new import_obsidian3.Setting(containerEl).setName("What agents can use").setHeading();
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "Defaults for every canvas. Override them per canvas with the folder-gear icon in the canvas header (or the command \u201CCanvas agent access\u201D)."
+      text: "Defaults for every canvas. Override them for a folder and everything in it (right-click the folder \u2192 \u201CAgent access for this folder\u201D), or for one canvas with the folder-gear icon in its header."
     });
     new import_obsidian3.Setting(containerEl).setName("Default project folder").setDesc("Absolute path agents run in, e.g. your code repository. Empty = the vault folder.").addText((t) => t.setPlaceholder("/home/me/code/my-app").setValue(s.defaultCwd).onChange(async (v) => {
       s.defaultCwd = v.trim();
@@ -799,23 +874,25 @@ var AgentCanvasSettingTab = class extends import_obsidian3.PluginSettingTab {
         await save();
       });
     });
-    const configured = Object.entries(s.canvasConfig);
-    if (configured.length) {
-      new import_obsidian3.Setting(containerEl).setName("Canvases with their own access").setHeading();
-      for (const [path2, c] of configured) {
+    for (const [heading, map, scope] of [["Folders with their own access", s.folderConfig, "folder"], ["Canvases with their own access", s.canvasConfig, "canvas"]]) {
+      const configured = Object.keys(map).sort();
+      if (!configured.length) continue;
+      new import_obsidian3.Setting(containerEl).setName(heading).setHeading();
+      for (const path2 of configured) {
         const a = this.plugin.threads.accessFor(path2);
         const perm = PERMISSIONS.find((p) => p.id === a.permission)?.label ?? a.permission;
         const desc = `${perm} \xB7 ${a.cwd}${a.dirs.length ? ` \xB7 +${a.dirs.join(", ")}` : ""}${a.missing.length ? ` \xB7 \u26A0 not found: ${a.missing.join(", ")}` : ""}`;
         new import_obsidian3.Setting(containerEl).setName(path2).setDesc(desc).addExtraButton((b) => b.setIcon("pencil").setTooltip("Edit").onClick(() => {
-          const m = new CanvasSettingsModal(this.app, this.plugin, path2);
+          const m = new AccessSettingsModal(this.app, this.plugin, path2, scope);
           m.onClose = () => {
             m.contentEl.empty();
             this.display();
           };
           m.open();
-        })).addExtraButton((b) => b.setIcon("trash").setTooltip("Use defaults").onClick(async () => {
-          delete s.canvasConfig[path2];
+        })).addExtraButton((b) => b.setIcon("trash").setTooltip("Clear (inherit everything)").onClick(async () => {
+          delete map[path2];
           await save();
+          this.plugin.updateEyeActions();
           this.display();
         }));
       }
@@ -1085,6 +1162,10 @@ function parseOutput(output, stdout) {
     return { reply: out };
   }
 }
+/** Agent CLIs keep sessions per project folder, so a session can't be resumed after the folder setting changed. */
+function sessionLost(res) {
+  return !res.ok && !res.cancelled && /no conversation found|session.*not found/i.test(res.error ?? "");
+}
 function runAgent(input) {
   const { agent } = input;
   const vars = { ...input.vars, prompt: input.prompt, systemPrompt: input.systemPrompt, cwd: input.cwd, session: input.session ?? "" };
@@ -1161,6 +1242,28 @@ ${kinds}
 Edge labels pick colours too:
 ${edges}
 
+## Diagrams
+Draw a diagram on the canvas when the user asks for one, or when the answer is best explained as one even if they didn't ask:
+system designs and architecture, request paths, data flows, pipelines, sequences, state machines, dependencies, data models, decision trees.
+Skip it for simple facts, short answers and small edits. If the user asked for a specific format, use that instead.
+- Build it from real cards joined by edges, never as ASCII art or one big text card. Use Mermaid in a note only if the user asks for it
+  or cards can't show it clearly; then make the note's card large enough to read the diagram.
+- One card per component, step or state: a **bold name** plus one to three short lines on what it does. Name real files, services or endpoints when you know them.
+- Connect every card. Point each edge the way the request or data moves and label it with what happens ("POST /login", "reads", "on cache miss").
+  Number the labels ("1. ...", "2. ...") when order matters.
+- Colour every card and every edge by role, using \`color\` and not \`kind\` (\`kind\` adds a prefix like "todo:" to the text):
+  5 cyan = clients, users, entry points; 4 green = services, application logic; 6 purple = databases, caches, storage;
+  2 orange = queues, jobs, async work; 3 yellow = external or third-party systems, decision points; 1 red = errors, failure paths, security boundaries.
+  Give an edge the colour of the flow it belongs to: 5 for the main request path, 4 for responses and success, 2 for async, 1 for errors, 6 for data access.
+  If these roles don't fit the subject, choose others, and use each colour for one meaning only.
+- Add a small legend card saying what the colours mean, placed beside the diagram. It is the only card that needs no edge.
+- Lay it out in one direction (left to right for request paths, top to bottom for hierarchies) with explicit x, y, width and height, in free space
+  next to the card it answers. Size cards so all text shows without scrolling (usually 260-360 wide). Leave at least 160 px between connected cards,
+  and more for long labels (about 8 px per character plus 80), so labels and arrows stay readable. Cards must not overlap and edges should not cross cards.
+- Put related parts (e.g. "Backend", "Data layer") inside labelled group cards, listed before the cards they contain and large enough to leave 40 px around them.
+- Add all cards and edges in one canvas_add call, link the diagram to the card it answers, then check it with canvas_read and fix overlaps.
+- Over about 15 cards, draw an overview first and put detail in separate groups.
+
 ## Style
 - Keep cards short (a title line in **bold** plus a few bullets). Put long content in notes (note_write) and link them.
 - Connect every new card to something: what it answers, implements, blocks or depends on.
@@ -1173,7 +1276,8 @@ function systemPrompt(guide, p) {
 The agent-canvas MCP tools are NOT available in this run. If you need to change the canvas, edit the JSON Canvas file directly at ${p.canvasAbs} (keep existing ids; add nodes with unique 16-hex ids).`;
   return `You are replying inside an Obsidian Agent Canvas thread.
 Your final message is posted automatically into the thread note as your reply: write it in Markdown, conversational and concise,
-and do not call thread_reply for this thread.For answers requiring overview etc if its better represent the information to the user in the form of a grpah ora flowchart etc using the cards and edges present for teh obsidan canvas , in case its best to make the user understand with mermaid diagrams then create a note and make it big enough for the user to clearly see the mermaid diagrm without taknig up to much space , for the cards created too make them large enough to view the content clearly but not occupy needless space , for the edges when they are labelled between the cards add sufficient spacing between the cards to render out the edge text and the edge properly. Mention what you changed on the canvas (by card title) so the user can find it.
+and do not call thread_reply for this thread. If the answer is best shown as a diagram, draw it on the canvas as connected, colour-coded cards (see "Diagrams" below)
+and keep the reply to a short summary of it. Mention what you changed on the canvas (by card title) so the user can find it.
 
 ${guide}${fallback}`;
 }
@@ -1218,6 +1322,8 @@ The agent-canvas MCP tools are NOT available in this run. If you must change the
   return `You are chatting with the user inside a single Obsidian Canvas card (id ${p.cardId}).
 Your final message is inserted into that card as ONE line after your name, so keep it SHORT: 1\u20132 sentences, under ~300 characters,
 plain text or inline Markdown only (no headings, lists, tables or line breaks). Never start your reply with an emoji followed by ":" (the plugin adds your marker).
+If the user asks for a diagram, or the answer is best explained by one (system design, request path, data flow...), draw it on the canvas as connected,
+colour-coded cards linked to card ${p.cardId} (see "Diagrams" below); the length limit is only for your reply, not for the diagram.
 If you need more room (plans, details, code), put it on the canvas instead \u2014 canvas_add / canvas_add_plan / note_write linked to card ${p.cardId} \u2014
 and say in your short reply what you added. Record decisions with decision_record (link_from: ["${p.cardId}"]).
 
@@ -1402,6 +1508,105 @@ var ThreadController = class {
   allThreads() {
     return this.app.vault.getMarkdownFiles().map((f) => this.meta(f)).filter((m) => !!m).sort((a, b) => b.file.stat.mtime - a.file.stat.mtime);
   }
+  /** Card chats and threads on a canvas; for a note, the thread it is, and the chats connected to it on any canvas. Newest first. */
+  async conversationsFor(path2) {
+    const file = this.app.vault.getAbstractFileByPath(path2);
+    if (!(file instanceof import_obsidian4.TFile)) return [];
+    const out = /* @__PURE__ */ new Map();
+    const threads = this.allThreads();
+    const match = this.lineMatcher();
+    const addThread = (t) => out.set(t.file.path, { key: t.file.path, kind: "thread", file: t.file, canvas: t.canvas, node: t.node, title: t.title, agent: this.agent(t.agent), status: t.status, when: stamp(new Date(t.file.stat.mtime)) });
+    const addCard = (canvas, n) => {
+      const chat = n.type === "text" ? parseCardChat(n.text ?? "", match) : null;
+      if (!chat || !chat.messages.length && !chat.pending) return;
+      const key = this.cardKey(canvas.path, n.id);
+      const st = this.cardState(canvas.path, n.id);
+      const last = chat.messages[chat.messages.length - 1];
+      let status = st?.status ?? (chat.replies ? "waiting-user" : "unsent");
+      if (status !== "agent-working" && (chat.busy || last?.text.startsWith("\u26A0\uFE0F"))) status = "error";
+      out.set(key, {
+        key,
+        kind: "card",
+        canvas: canvas.path,
+        node: n.id,
+        title: titleFrom(chat.messages.find((m) => m.role === "you")?.text ?? chat.pending, 14),
+        agent: this.agent(chat.agent ?? st?.agent),
+        status,
+        when: this.settings.cardChats[key]?.updated ?? "",
+        messages: chat.messages,
+        pending: chat.pending
+      });
+    };
+    if (file.extension === "canvas") {
+      const data = await readCanvas(this.app, file);
+      const onCanvas = new Set(data.nodes.filter((n) => n.type === "file").map((n) => n.file));
+      for (const t of threads) if (t.canvas === path2 || onCanvas.has(t.file.path)) addThread(t);
+      for (const n of data.nodes) addCard(file, n);
+    } else {
+      for (const t of threads) if (t.file.path === path2) addThread(t);
+      const quoted = JSON.stringify(path2);
+      for (const c of this.app.vault.getFiles().filter((f) => f.extension === "canvas")) {
+        try {
+          if (!liveCanvasFor(this.app, c.path) && !(await this.app.vault.cachedRead(c)).includes(quoted)) continue;
+          const data = await readCanvas(this.app, c);
+          for (const own of data.nodes.filter((n) => n.type === "file" && n.file === path2)) {
+            for (const n of neighbours(data, own.id)) {
+              addCard(c, n);
+              const t = n.type === "file" && threads.find((x) => x.file.path === n.file);
+              if (t) addThread(t);
+            }
+          }
+        } catch (e) {
+          console.warn(`[agent-canvas] could not read ${c.path}`, e);
+        }
+      }
+    }
+    return Array.from(out.values()).sort((a, b) => b.when.localeCompare(a.when));
+  }
+  /** Continue a conversation from the side panel. Without text: send its draft or retry. Returns false when nothing was sent. */
+  async sendToConversation(c, text) {
+    if (this.running.has(c.key)) {
+      new import_obsidian4.Notice(`${c.agent.name} is still answering in this chat.`);
+      return false;
+    }
+    const { missing } = this.accessFor(c.canvas);
+    if (missing.length) {
+      new import_obsidian4.Notice(`Agent Canvas: folder not found: ${missing.join(", ")}. Fix it with the folder icon in the panel.`, 1e4);
+      return false;
+    }
+    if (c.kind === "thread") {
+      if (text) {
+        await this.app.vault.process(c.file, (md) => insertMessage(md, formatMessage("you", this.settings.userName, text)));
+        void this.dispatch(c.file);
+      } else void this.sendReply(c.file);
+      return true;
+    }
+    const file = this.app.vault.getAbstractFileByPath(c.canvas);
+    if (!(file instanceof import_obsidian4.TFile) || await this.cardText(file, c.node) === null) {
+      new import_obsidian4.Notice("This card is no longer on the canvas.");
+      return false;
+    }
+    if (text && !await this.updateCardText(file, c.node, (t) => `${t.replace(/\s+$/, "")}
+${text}`)) return false;
+    if (this.settings.chatMode === "note" && !c.messages.some((m) => m.role === "agent")) this.sendCommNow(file, c.node);
+    else void this.sendCardChat(file, c.node);
+    return true;
+  }
+  /** Keep card chats and threads attached to a canvas that was renamed or moved. */
+  async canvasRenamed(path2, old) {
+    const chats = this.settings.cardChats;
+    let moved = false;
+    for (const key of Object.keys(chats)) {
+      if (!key.startsWith(`${old}#`)) continue;
+      chats[path2 + key.slice(old.length)] = chats[key];
+      delete chats[key];
+      moved = true;
+    }
+    if (moved) await this.plugin.saveSettings();
+    for (const t of this.allThreads()) if (t.canvas === old) await this.app.fileManager.processFrontMatter(t.file, (fm) => {
+      fm.canvas = path2;
+    });
+  }
   async setStatus(file, status, extra = {}) {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm.status = status;
@@ -1508,7 +1713,7 @@ var ThreadController = class {
     const chat = text ? parseCardChat(text, this.lineMatcher()) : null;
     if (!chat) return;
     const pre = this.accessFor(file.path);
-    if (pre.missing.length) return void new import_obsidian4.Notice(`Agent Canvas: folder not found: ${pre.missing.join(", ")}. Fix it in this canvas's settings (gear icon).`, 1e4);
+    if (pre.missing.length) return void new import_obsidian4.Notice(`Agent Canvas: folder not found: ${pre.missing.join(", ")}. Fix it in the agent access settings of this canvas (gear icon) or its folder (right-click).`, 1e4);
     const st = this.settings.cardChats[key];
     const agent = this.agent(chat.agent ?? st?.agent);
     const lastAgent = [...chat.messages].reverse().find((m) => m.role === "agent");
@@ -1546,22 +1751,28 @@ var ThreadController = class {
       cardId: nodeId,
       access: this.accessText(access)
     };
-    const handle = runAgent({
+    const start = () => runAgent({
       agent,
       prompt: cardUserPrompt(parts),
       systemPrompt: cardSystemPrompt(canvasGuide(this.settings), { ...parts, notesFolder: this.settings.notesFolder }),
       cwd,
       addDirs: access.dirs,
       permission: access.permission,
-      session: resumed ? st.session : void 0,
+      session: parts.resumed ? st.session : void 0,
       timeoutMs: this.settings.timeoutMinutes * 6e4,
       extraPath: this.settings.extraPath,
       vars: { mcpConfig: this.plugin.mcpConfigPath(), mcpUrl: this.plugin.mcpUrl(), mcpToken: this.settings.mcpToken, thread: "", canvas: file.path },
       env: { AGENT_CANVAS_URL: this.plugin.mcpUrl(), AGENT_CANVAS_TOKEN: this.settings.mcpToken, AGENT_CANVAS_CANVAS: file.path, AGENT_CANVAS_CARD: nodeId }
     });
-    this.running.set(key, { handle, repliedViaTool: false, agent });
+    const run = { handle: start(), repliedViaTool: false, agent };
+    this.running.set(key, run);
     this.plugin.onThreadsChanged();
-    const res = await handle.done;
+    let res = await run.handle.done;
+    if (parts.resumed && sessionLost(res)) {
+      parts.resumed = false;
+      run.handle = start();
+      res = await run.handle.done;
+    }
     this.running.delete(key);
     const reply = res.ok || res.reply ? res.reply : res.cancelled ? "\u23F9 stopped" : `\u26A0\uFE0F failed: ${res.error?.split("\n")[0].slice(0, 200)} \u2014 fix it and press \u2709 to retry`;
     await placed;
@@ -1738,9 +1949,10 @@ var ThreadController = class {
   cwdFor(canvasPath) {
     return this.accessFor(canvasPath).cwd;
   }
-  /** Folder, extra folders and permission level agents get for a canvas (per-canvas settings over global defaults). */
-  accessFor(canvasPath) {
-    const c = this.settings.canvasConfig[canvasPath] ?? {};
+  /** What agents get for a canvas or folder: its own settings, over its parent folders' (nearest first), over the global defaults. */
+  accessFor(path2) {
+    const own = this.settings.canvasConfig[path2] ?? this.settings.folderConfig[path2];
+    const c = mergeAccess(inheritedAccess(this.settings, path2), own);
     const vault = this.vaultPath();
     const cwd = c.cwd || this.settings.defaultCwd || vault || process.cwd();
     const includeVault = c.includeVault ?? this.settings.defaultIncludeVault;
@@ -1749,7 +1961,7 @@ var ThreadController = class {
     const unique = Array.from(new Set(dirs.map((d) => d.trim()).filter((d) => d && d !== cwd)));
     const permission = c.permission ?? this.settings.defaultPermission;
     const missing = [cwd, ...unique].filter((d) => !fs2.existsSync(d));
-    return { cwd, dirs: unique, permission, missing };
+    return { cwd, repoUrl: c.repoUrl, dirs: unique, permission, missing, inheritedFrom: c.from.cwd };
   }
   /** One paragraph telling the agent where it may look and what it may do. */
   accessText(a) {
@@ -1763,7 +1975,8 @@ var ThreadController = class {
 You may also read${a.permission === "edit" || a.permission === "full" ? "/edit" : ""} these folders:
 ${a.dirs.map((d) => `- ${d}`).join("\n")}` : "";
     return `## Files you can use
-Working folder (project): ${a.cwd}${dirs}
+Working folder (project): ${a.cwd}${a.repoUrl ? `
+Repository URL: ${a.repoUrl}` : ""}${dirs}
 ${what[a.permission]}
 Use these files to answer the user \u2014 read the relevant code or notes instead of guessing, and say which files you looked at.`;
   }
@@ -1798,7 +2011,7 @@ ${body}`);
     if (!m) return void new import_obsidian4.Notice("Thread metadata missing.");
     const agent = this.agent(agentOverride ?? m.agent);
     const pre = this.accessFor(m.canvas);
-    if (pre.missing.length) return void new import_obsidian4.Notice(`Agent Canvas: folder not found: ${pre.missing.join(", ")}. Fix it in this canvas's settings (gear icon).`, 1e4);
+    if (pre.missing.length) return void new import_obsidian4.Notice(`Agent Canvas: folder not found: ${pre.missing.join(", ")}. Fix it in the agent access settings of this canvas (gear icon) or its folder (right-click).`, 1e4);
     const canvasFile = this.app.vault.getAbstractFileByPath(m.canvas);
     const md = await this.app.vault.read(file);
     const parsed = parseThread(md);
@@ -1829,14 +2042,14 @@ ${body}`);
     };
     const guide = canvasGuide(this.settings);
     await this.setStatus(file, "agent-working", agent.id !== m.agent ? { agent: agent.id } : {});
-    const handle = runAgent({
+    const start = () => runAgent({
       agent,
       prompt: userPrompt(parts),
       systemPrompt: systemPrompt(guide, parts),
       cwd,
       addDirs: access.dirs,
       permission: access.permission,
-      session: resumed ? m.session : void 0,
+      session: parts.resumed ? m.session : void 0,
       timeoutMs: this.settings.timeoutMinutes * 6e4,
       extraPath: this.settings.extraPath,
       vars: {
@@ -1853,10 +2066,15 @@ ${body}`);
         AGENT_CANVAS_CANVAS: m.canvas
       }
     });
-    const run = { handle, repliedViaTool: false, agent };
+    const run = { handle: start(), repliedViaTool: false, agent };
     this.running.set(file.path, run);
     this.plugin.onThreadsChanged();
-    const res = await handle.done;
+    let res = await run.handle.done;
+    if (parts.resumed && sessionLost(res)) {
+      parts.resumed = false;
+      run.handle = start();
+      res = await run.handle.done;
+    }
     this.running.delete(file.path);
     const extra = {};
     if (res.session) extra.session = res.session;
@@ -1916,7 +2134,7 @@ var edgeSchema = {
     from: { type: "string", description: "Node id or ref" },
     to: { type: "string", description: "Node id or ref" },
     label: { type: "string", description: "e.g. then, depends on, blocks, implements, decided, comments on" },
-    color: { type: "string" }
+    color: { type: "string", description: '"1"-"6" or #hex; overrides the colour picked from the label' }
   },
   required: ["from", "to"]
 };
@@ -2668,7 +2886,7 @@ If they only asked a question, use no tags and nothing is changed. Never ask for
 - <write>Markdown</write>: create ONE new text card at the place the user pointed to.
 - <card id="NODE_ID">full new text</card>: replace the text of an existing text card. Repeat for several cards.
 - <delete_card id="NODE_ID"/>: delete a card. Only when asked.
-${p.mcpAvailable ? "- For anything else (several new cards, edges, plans, moving, colours) use the agent-canvas MCP tools directly, and don't repeat that work in tags." : "Other canvas changes are not possible in this run; say so if they are needed."}
+${p.mcpAvailable ? "- For anything else (diagrams, several new cards, edges, plans, moving, colours) use the agent-canvas MCP tools directly, and don't repeat that work in tags." : "Other canvas changes are not possible in this run; say so if they are needed."}
 
 ${guide}`;
   }
@@ -2789,10 +3007,24 @@ var InlineController = class {
   entries(path2) {
     return Object.hasOwn(this.data.files, path2) ? this.data.files[path2].entries : [];
   }
+  /** A file's own prompts, plus prompts given on a canvas about that note. */
+  relatedEntries(path2) {
+    const out = [...this.entries(path2)];
+    for (const [host, f] of Object.entries(this.data.files)) if (host !== path2) out.push(...f.entries.filter((e) => e.path === path2));
+    return out.sort((a, b) => a.when.localeCompare(b.when));
+  }
   renamed(path2, old) {
-    if (!Object.hasOwn(this.data.files, old)) return;
-    this.data.files[path2] = this.data.files[old];
-    delete this.data.files[old];
+    let touched = false;
+    for (const f of Object.values(this.data.files)) for (const e of f.entries) if (e.path === old) {
+      e.path = path2;
+      touched = true;
+    }
+    if (Object.hasOwn(this.data.files, old)) {
+      this.data.files[path2] = this.data.files[old];
+      delete this.data.files[old];
+      touched = true;
+    }
+    if (!touched) return;
     void this.save();
     this.refresh();
   }
@@ -2958,7 +3190,8 @@ var InlineController = class {
     }
     await this.openSidebar(target);
   }
-  async openSidebar(target, draft) {
+  /** Show the panel with the chats of the current note or canvas. */
+  async openChats() {
     const ws = this.app.workspace;
     let leaf = ws.getLeavesOfType(PROMPT_VIEW)[0];
     if (!leaf) {
@@ -2966,7 +3199,11 @@ var InlineController = class {
       await leaf.setViewState({ type: PROMPT_VIEW, active: true });
     }
     await ws.revealLeaf(leaf);
-    ws.setActiveLeaf(leaf, { focus: true });
+    return leaf;
+  }
+  async openSidebar(target, draft) {
+    const leaf = await this.openChats();
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
     if (leaf.view instanceof PromptPanel) leaf.view.focusPrompt(target, draft);
   }
   refresh() {
@@ -3022,7 +3259,7 @@ ${user}` };
     const rec = this.record(target.host);
     const busy = rec.entries.some((e) => e.status === "working");
     let session = !busy && agent.resumeArgs.trim() ? rec.sessions[agent.id] : void 0;
-    const entry = { id: genId(), prompt, agent: agent.id, target: this.describe(target), when: stamp(), status: "working", reply: "" };
+    const entry = { id: genId(), prompt, agent: agent.id, target: this.describe(target), path: target.path, when: stamp(), status: "working", reply: "" };
     rec.entries.push(entry);
     if (rec.entries.length > HISTORY_LIMIT) rec.entries.splice(0, rec.entries.length - HISTORY_LIMIT);
     setMark(target, entry.id);
@@ -3055,7 +3292,7 @@ ${user}` };
         return handle.done;
       };
       let res = await attempt();
-      if (!res.ok && !res.cancelled && session && /no conversation found|session.*not found/i.test(res.error ?? "")) {
+      if (session && sessionLost(res)) {
         session = void 0;
         res = await attempt();
       }
@@ -3350,27 +3587,34 @@ var InlinePopup = class {
   }
 };
 var STATUS_TEXT = { working: "Working…", done: "", error: "Failed", stopped: "Stopped", unplaced: "Not applied" };
+var CHAT_STATUS = { "agent-working": "Working\u2026", error: "Failed", resolved: "Resolved", unsent: "Not sent" };
 var PromptPanel = class extends import_obsidian8.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
     this.target = null;
     this.renders = 0;
+    // What is open: "list", "prompts", or a conversation's key. null = pick a default for the file.
+    this.page = null;
+    this.chat = null;
   }
   getViewType() {
     return PROMPT_VIEW;
   }
   getDisplayText() {
-    return "Agent prompt";
+    return "Agent chats";
   }
   getIcon() {
-    return "sparkles";
+    return "messages-square";
   }
   async onOpen() {
     const root = this.contentEl;
     root.empty();
     root.addClass("ac-prompt-panel");
     const head = root.createDiv({ cls: "ac-prompt-head" });
+    this.backEl = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "All chats" } });
+    (0, import_obsidian8.setIcon)(this.backEl, "arrow-left");
+    this.backEl.addEventListener("click", () => this.show("list"));
     this.titleEl2 = head.createDiv({ cls: "ac-prompt-title" });
     const button = (icon, label, fn) => {
       const b = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
@@ -3381,12 +3625,12 @@ var PromptPanel = class extends import_obsidian8.ItemView {
       const p = this.plugin.inline.currentPath();
       if (p) fn(p);
     };
-    button("folder-cog", "What agents can use for this file", withPath((p) => new CanvasSettingsModal(this.app, this.plugin, p).open()));
-    button("message-square-plus", "Start a fresh conversation", withPath((p) => void this.plugin.inline.newConversation(p)));
-    button("trash-2", "Clear this file's history", withPath((p) => {
+    button("folder-cog", "What agents can use for this file", withPath((p) => new AccessSettingsModal(this.app, this.plugin, p).open()));
+    button("message-square-plus", "Start prompts afresh (the agent forgets earlier ones)", withPath((p) => void this.plugin.inline.newConversation(p)));
+    button("trash-2", "Clear this file's prompts", withPath((p) => {
       const m = new import_obsidian8.Modal(this.app);
       m.titleEl.setText("Clear this file's prompt history?");
-      m.contentEl.createEl("p", { text: "The prompts and replies are deleted. Your note or canvas is not changed." });
+      m.contentEl.createEl("p", { text: "The prompts and replies are deleted. Your note or canvas, card chats and threads are not changed." });
       new import_obsidian8.Setting(m.contentEl).addButton((b) => b.setButtonText("Cancel").onClick(() => m.close())).addButton((b) => b.setButtonText("Clear history").setWarning().onClick(() => {
         m.close();
         void this.plugin.inline.clear(p);
@@ -3396,7 +3640,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     this.listEl = root.createDiv({ cls: "ac-prompt-list" });
     const foot = root.createDiv({ cls: "ac-prompt-foot" });
     this.chipEl = foot.createDiv({ cls: "ac-prompt-target" });
-    this.ta = promptBox(foot, "Edit, add or delete something here…", 3, () => void this.submit());
+    this.ta = promptBox(foot, "Ask something, or say what to edit…", 3, () => void this.submit());
     this.rowEl = foot.createDiv({ cls: "ac-prompt-row" });
     // Read the cursor before the click moves focus here (leaving a canvas card closes its editor).
     this.ta.addEventListener("pointerdown", () => {
@@ -3410,8 +3654,9 @@ var PromptPanel = class extends import_obsidian8.ItemView {
   async followFile() {
     const p = this.plugin.inline.currentPath();
     if (p === this.shownPath) return;
+    this.page = null;
     await this.retarget();
-    this.render();
+    await this.render();
   }
   async retarget() {
     try {
@@ -3422,49 +3667,167 @@ var PromptPanel = class extends import_obsidian8.ItemView {
   }
   setTarget(t) {
     this.target = t;
-    this.chipEl?.setText(t ? this.plugin.inline.describe(t) : "Open a note or canvas to start");
+    this.updateChip();
+  }
+  updateChip() {
+    this.chipEl?.setText(this.chat ? `Replying in \u201C${this.chat.title}\u201D` : this.target ? this.plugin.inline.describe(this.target) : "Open a note or canvas to start");
+  }
+  show(page) {
+    this.page = page;
+    void this.render();
   }
   focusPrompt(target, draft) {
+    this.page = "prompts";
+    this.chat = null;
     this.setTarget(target);
-    this.render();
+    void this.render();
     if (draft !== void 0) this.ta.value = draft;
     this.ta.fit();
     this.ta.focus();
   }
   async submit() {
     const text = this.ta.value.trim();
-    if (!text) return;
+    if (!text || this.sending) return;
+    if (this.chat) {
+      this.sending = true;
+      try {
+        if (!await this.plugin.threads.sendToConversation(this.chat, text)) return;
+        if (this.ta.value.trim() === text) this.ta.value = "";
+        this.ta.fit();
+      } catch (e) {
+        console.error("[agent-canvas] could not send", e);
+        new import_obsidian8.Notice(`Could not send: ${e.message}`);
+      } finally {
+        this.sending = false;
+      }
+      this.plugin.refreshPanel();
+      return;
+    }
+    this.page = "prompts";
     if (!this.target || this.target.host !== this.plugin.inline.currentPath()) await this.retarget();
     if (!this.target) return void new import_obsidian8.Notice("Open a note or a canvas first.");
     const target = this.target;
     this.ta.value = "";
     this.ta.fit();
-    await this.plugin.inline.run(target, text, this.select.value);
+    await this.plugin.inline.run(target, text, this.select?.value ?? this.plugin.inline.agentId());
     // The text moved: point the next prompt at where the cursor is now.
     if (this.target === target) await this.retarget();
   }
-  render() {
+  async render() {
     if (!this.listEl) return;
-    const inline = this.plugin.inline;
+    const { inline, threads } = this.plugin;
     const path2 = inline.currentPath();
     const seq = ++this.renders;
     this.shownPath = path2;
-    this.titleEl2.setText(path2 ? path2.split("/").pop().replace(/\.md$/, "") : "Agent prompt");
-    this.titleEl2.setAttr("aria-label", path2);
-    this.rowEl.empty();
-    this.select = agentSelect(this.rowEl, this.plugin);
-    this.rowEl.createSpan({ cls: "ac-prompt-hint", text: "Ctrl+Enter" });
-    this.rowEl.createEl("button", { cls: "mod-cta", text: "Run" }).addEventListener("click", () => void this.submit());
-    this.listEl.empty();
-    const entries = inline.entries(path2);
-    if (!entries.length) {
-      this.listEl.createDiv({ cls: "ac-empty", text: path2 ? "No prompts for this file yet. The agent edits at your cursor, or the text or card you select." : "Open a note or canvas to see its prompts." });
-      return;
+    let chats = [];
+    try {
+      chats = path2 ? await threads.conversationsFor(path2) : [];
+    } catch (e) {
+      console.error("[agent-canvas] could not list chats", e);
     }
-    for (const e of entries) this.entry(e, path2, seq);
-    this.listEl.scrollTop = this.listEl.scrollHeight;
+    if (seq !== this.renders) return;
+    if (this.page === null) this.page = chats.find((c) => c.key === path2)?.key ?? (chats.length ? "list" : "prompts");
+    let chat = chats.find((c) => c.key === this.page) ?? null;
+    if (!chat && this.page !== "list" && this.page !== "prompts") this.page = "list";
+    if (chat?.kind === "thread") {
+      const parsed = parseThread(await this.app.vault.cachedRead(chat.file));
+      if (seq !== this.renders) return;
+      chat = { ...chat, messages: parsed.messages.map((m) => ({ role: m.role, agent: m.agent, text: m.body, when: m.header.split("\xB7").pop()?.trim() })), pending: parsed.pending };
+    }
+    this.chat = chat;
+    this.updateChip();
+    const entries = inline.relatedEntries(path2);
+    // Focus changes ask for a redraw too; leave the page (and any text selected in it) alone when nothing is new.
+    const brief = (c) => c && [c.key, c.title, c.agent.id, c.status, c.when, c.messages, c.pending];
+    const shown = JSON.stringify([path2, this.page, brief(chat), chats.map(brief), entries.map((e) => [e, inline.undos.has(e.id)]), inline.agents().map((a) => [a.id, a.name, a.icon])]);
+    if (shown === this.shown) return;
+    this.shown = shown;
+    this.backEl.toggle(this.page !== "list" && chats.length > 0);
+    this.titleEl2.setText(chat?.title ?? (path2 ? path2.split("/").pop().replace(/\.(md|canvas)$/, "") : "Agent chats"));
+    this.titleEl2.setAttr("aria-label", chat?.title ?? path2);
+    this.rowEl.empty();
+    if (chat) {
+      this.select = null;
+      const who = this.rowEl.createSpan({ cls: "ac-prompt-who" });
+      renderIcon(who.createSpan({ cls: "ac-logo" }), chat.agent.icon);
+      who.createSpan({ text: chat.agent.name });
+    } else this.select = agentSelect(this.rowEl, this.plugin);
+    this.rowEl.createSpan({ cls: "ac-prompt-hint", text: "Ctrl+Enter" });
+    this.rowEl.createEl("button", { cls: "mod-cta", text: chat ? "Send" : "Run" }).addEventListener("click", () => void this.submit());
+    // Keep the reading position when the same page is redrawn, unless the user was at the end.
+    const at = `${path2}|${this.page}`;
+    const l = this.listEl;
+    const same = at === this.drawn;
+    const keep = same && l.scrollHeight - l.scrollTop - l.clientHeight > 40 ? l.scrollTop : null;
+    this.drawn = at;
+    this.toEnd = () => {
+      if (seq === this.renders) l.scrollTop = this.page === "list" && !same ? 0 : keep ?? (this.page === "list" ? l.scrollTop : l.scrollHeight);
+    };
+    l.empty();
+    if (this.page === "list") this.list(chats, entries);
+    else if (chat) this.conversation(chat, seq);
+    else if (entries.length) for (const e of entries) this.entry(e, path2);
+    else l.createDiv({ cls: "ac-empty", text: path2 ? "No chats for this file yet. Ask a question below, or select text or a card and say what to change." : "Open a note or canvas to see its chats." });
+    this.toEnd();
   }
-  entry(e, path2, seq) {
+  list(chats, entries) {
+    const row = (icon, title, sub, status, page) => {
+      const r = this.listEl.createDiv({ cls: `ac-panel-item ac-status-${status}`, attr: { role: "button", tabindex: "0" } });
+      renderIcon(r.createSpan({ cls: "ac-logo" }), icon);
+      const body = r.createDiv({ cls: "ac-panel-item-body" });
+      body.createDiv({ cls: "ac-panel-item-title", text: title });
+      body.createDiv({ cls: "ac-panel-item-sub", text: sub.filter(Boolean).join(" \xB7 ") });
+      r.addEventListener("click", () => this.show(page));
+      r.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        this.show(page);
+      });
+    };
+    const last = entries[entries.length - 1];
+    if (last) row("sparkles", "Prompts and edits", [`${entries.length} prompt${entries.length > 1 ? "s" : ""}`, last.when], entries.some((e) => e.status === "working") ? "agent-working" : "", "prompts");
+    const here = this.shownPath;
+    for (const c of chats) row(c.agent.icon, c.title, [c.agent.name, c.kind === "thread" ? "Thread" : "Card", c.canvas !== here ? c.canvas.split("/").pop().replace(/\.canvas$/, "") : "", c.when, CHAT_STATUS[c.status]], c.status, c.key);
+  }
+  conversation(c, seq) {
+    const threads = this.plugin.threads;
+    const bar = this.listEl.createDiv({ cls: "ac-prompt-actions" });
+    const act = (icon, label, fn) => {
+      const b = bar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+      (0, import_obsidian8.setIcon)(b, icon);
+      b.addEventListener("click", fn);
+    };
+    const canvas = this.app.vault.getAbstractFileByPath(c.canvas);
+    if (canvas instanceof import_obsidian8.TFile && c.node) act("locate", "Show on the canvas", () => void focusNode(this.app, canvas, c.node));
+    if (c.kind === "thread") act("file-text", "Open the thread note", () => void this.app.workspace.getLeaf("tab").openFile(c.file));
+    if (c.status === "agent-working") act("square", "Stop", () => threads.running.get(c.key)?.handle.cancel());
+    else if (c.pending) act("send", "Send the unsent text", () => void threads.sendToConversation(c));
+    else if (c.status === "error" && !c.messages[c.messages.length - 1]?.text.startsWith("\u23F3")) act("rotate-ccw", "Try again", () => void threads.sendToConversation(c));
+    const message = (m, note) => {
+      const working = m.role === "agent" && m.text.startsWith("\u23F3");
+      const failed = m.role === "agent" && m.text.startsWith("\u26A0\uFE0F");
+      const box = this.listEl.createDiv({ cls: `ac-prompt-entry${working && c.status === "agent-working" ? " is-working" : ""}${failed ? " is-error" : ""}` });
+      if (m.role === "you") {
+        box.createDiv({ cls: "ac-prompt-text", text: m.text });
+        const sub = [m.when, note].filter(Boolean).join(" \xB7 ");
+        if (sub) box.createDiv({ cls: "ac-prompt-meta", text: sub });
+        return;
+      }
+      const agent = threads.agent(m.agent);
+      const meta = box.createDiv({ cls: "ac-prompt-meta" });
+      renderIcon(meta.createSpan({ cls: "ac-logo" }), agent.icon);
+      meta.createSpan({ text: [agent.name, m.when, working ? c.status === "agent-working" ? "Working\u2026" : "Interrupted" : ""].filter(Boolean).join(" \xB7 ") });
+      if (working) return;
+      const body = box.createDiv({ cls: "ac-prompt-reply" });
+      void import_obsidian8.MarkdownRenderer.render(this.app, m.text, body, c.kind === "thread" ? c.file.path : c.canvas, this).then(() => {
+        if (seq === this.renders) this.toEnd();
+      });
+    };
+    for (const m of c.messages) message(m);
+    if (c.pending) message({ role: "you", text: c.pending }, "Not sent yet");
+    if (c.kind === "thread" && c.status === "agent-working") message({ role: "agent", agent: c.agent.id, text: "\u23F3" });
+  }
+  entry(e, path2) {
     const inline = this.plugin.inline;
     const agent = this.plugin.settings.agents.find((a) => a.id === e.agent);
     const box = this.listEl.createDiv({ cls: `ac-prompt-entry is-${e.status}` });
@@ -3477,9 +3840,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     if (e.reply) {
       const body = box.createDiv({ cls: "ac-prompt-reply" });
       if (e.status === "error") body.setText(e.reply);
-      else void import_obsidian8.MarkdownRenderer.render(this.app, e.reply, body, path2, this).then(() => {
-        if (seq === this.renders) this.listEl.scrollTop = this.listEl.scrollHeight;
-      });
+      else void import_obsidian8.MarkdownRenderer.render(this.app, e.reply, body, path2, this).then(this.toEnd);
     }
     if (e.write) {
       const d = box.createEl("details", { cls: "ac-prompt-write" });
@@ -3520,11 +3881,12 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     this.modDown = false;
     this.lastSend = 0;
     this.refreshPanel = (0, import_obsidian7.debounce)(() => {
+      this.inline?.refresh();
       for (const l of this.app.workspace.getLeavesOfType(PANEL_VIEW)) if (l.view instanceof ThreadsPanel) l.view.render();
     }, 300, true);
   }
   async onload() {
-    console.info(`[agent-canvas] loaded v${this.manifest.version} (build ${"2026-12-13"})`);
+    console.info(`[agent-canvas] loaded v${this.manifest.version} (build ${"2026-12-25"})`);
     await this.loadSettings();
     this.threads = new ThreadController(this);
     this.decorator = new Decorator(this);
@@ -3537,21 +3899,25 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     this.registerEditorExtension(markField);
     this.registerDomEvent(window, "pointermove", (e) => this.inline.onPointer(e), { capture: true, passive: true });
     this.addSettingTab(new AgentCanvasSettingTab(this.app, this));
-    this.addRibbonIcon("messages-square", "Agent threads", () => this.openPanel());
+    this.addRibbonIcon("messages-square", "Agent chats for this note or canvas", () => void this.inline.openChats());
     this.registerEvent(this.app.vault.on("modify", (f) => {
-      if (f instanceof import_obsidian7.TFile && f.extension === "canvas") this.threads.scheduleScan(f);
+      if (f instanceof import_obsidian7.TFile && f.extension === "canvas") {
+        this.threads.scheduleScan(f);
+        this.refreshPanel();
+      }
     }));
     this.registerEvent(this.app.metadataCache.on("changed", (f) => {
       if (this.threads.isThread(f)) this.onThreadsChanged();
     }));
     this.registerEvent(this.app.vault.on("rename", (f, old) => {
-      const map = this.settings.canvasConfig;
-      if (map[old]) {
-        map[f.path] = map[old];
-        delete map[old];
-        void this.saveSettings();
-      }
+      const moved = [this.settings.canvasConfig, this.settings.folderConfig].filter((map) => renameAccess(map, old, f.path));
+      if (moved.length) void this.saveSettings();
       this.inline.renamed(f.path, old);
+      if (f instanceof import_obsidian7.TFile && f.extension === "canvas") void this.threads.canvasRenamed(f.path, old);
+    }));
+    this.registerEvent(this.app.workspace.on("file-menu", (menu, f) => {
+      if (!(f instanceof import_obsidian7.TFolder) || f.isRoot()) return;
+      menu.addItem((i) => i.setTitle("Agent access for this folder").setIcon("folder-cog").onClick(() => new AccessSettingsModal(this.app, this, f.path, "folder").open()));
     }));
     this.registerEvent(this.app.workspace.on("file-open", () => this.updateSendAction()));
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
@@ -3596,8 +3962,8 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     });
     this.addCommand({
       id: "open-prompt-panel",
-      name: "Open prompt history for this file",
-      callback: async () => void this.inline.openSidebar(await this.inline.capture().catch(() => null))
+      name: "Open agent chats for this note or canvas",
+      callback: () => void this.inline.openChats()
     });
     this.addCommand({
       id: "ask-agent",
@@ -3670,7 +4036,7 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
       checkCallback: (checking) => {
         const f = this.app.workspace.getActiveFile();
         if (f?.extension !== "canvas") return false;
-        if (!checking) new CanvasSettingsModal(this.app, this, f.path).open();
+        if (!checking) new AccessSettingsModal(this.app, this, f.path).open();
         return true;
       }
     });
@@ -3907,7 +4273,7 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
       if (!gear || !gear.isConnected) {
         gear = view.addAction("folder-cog", "Agent access for this canvas", () => {
           const f2 = view.file;
-          if (f2 instanceof import_obsidian7.TFile) new CanvasSettingsModal(this.app, this, f2.path).open();
+          if (f2 instanceof import_obsidian7.TFile) new AccessSettingsModal(this.app, this, f2.path).open();
         });
         this.gearActions.set(view, gear);
       }
@@ -3915,7 +4281,7 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
       if (f instanceof import_obsidian7.TFile) {
         const a = this.threads.accessFor(f.path);
         const perm = PERMISSIONS.find((p) => p.id === a.permission)?.label ?? a.permission;
-        gear.setAttr("aria-label", `Agent access: ${perm} \xB7 ${a.cwd}${a.dirs.length ? ` +${a.dirs.length}` : ""}${a.missing.length ? " \xB7 \u26A0 folder missing" : ""}`);
+        gear.setAttr("aria-label", `Agent access: ${perm} \xB7 ${a.cwd}${a.dirs.length ? ` +${a.dirs.length}` : ""}${a.inheritedFrom ? ` \xB7 from folder \u201C${a.inheritedFrom}\u201D` : ""}${a.missing.length ? " \xB7 \u26A0 folder missing" : ""}`);
         gear.toggleClass("is-active", !!this.settings.canvasConfig[f.path]);
         gear.toggleClass("ac-gear-warn", a.missing.length > 0);
       }
@@ -3987,7 +4353,7 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
   async loadSettings() {
     const d = defaultSettings();
     const saved = await this.loadData() ?? {};
-    this.settings = { ...d, ...saved, canvasConfig: { ...saved.canvasConfig ?? {} } };
+    this.settings = { ...d, ...saved, canvasConfig: { ...saved.canvasConfig ?? {} }, folderConfig: { ...saved.folderConfig ?? {} } };
     if (!saved.agents) this.settings.agents = d.agents;
     for (const a of this.settings.agents) {
       const def = DEFAULT_AGENTS.find((x) => x.id === a.id);
