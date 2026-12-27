@@ -227,29 +227,172 @@ textarea.ac-prompt-box {
 .ac-inline-notice { display: flex; align-items: center; gap: 8px; }
 .ac-inline-notice button { margin-left: auto; }
 
-.ac-prompt-panel.view-content { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
-.ac-prompt-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--background-modifier-border); }
-.ac-prompt-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ac-prompt-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px; user-select: text; }
-.ac-prompt-list .ac-empty { padding: 12px 0; }
+.ac-prompt-panel.view-content { --ac-clay: #c6613f; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.ac-prompt-head { display: flex; align-items: center; gap: 2px; min-height: 36px; padding: 2px 6px 2px 10px; }
+.ac-prompt-head > .clickable-icon { margin-left: -6px; }
+.ac-prompt-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-ui-small); font-weight: 600; }
+.ac-prompt-tools { display: flex; flex: none; }
+
+.ac-prompt-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.ac-prompt-list { flex: 1; min-width: 0; overflow-y: auto; padding: 4px 10px 10px; user-select: text; }
+.ac-prompt-list .ac-empty { padding: 4px 0; }
+.ac-prompt-list .ac-panel-item { margin: 0 -4px; padding: 6px; border: none; border-radius: 8px; font-size: var(--font-ui-small); }
+.ac-prompt-list .ac-panel-item-title { flex: 1; min-width: 0; }
 .ac-prompt-list .ac-panel-item:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
-.ac-prompt-who { display: flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; }
-.ac-prompt-who .ac-logo, .ac-prompt-who .ac-logo svg { width: 14px; height: 14px; }
-.ac-prompt-entry { padding: 10px 0; }
-.ac-prompt-entry + .ac-prompt-entry { border-top: 1px solid var(--background-modifier-border); }
-.ac-prompt-text { font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ac-prompt-meta { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
-.ac-prompt-meta .ac-logo, .ac-prompt-meta .ac-logo svg { width: 14px; height: 14px; }
+.ac-prompt-when { flex: none; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.ac-status-error > .ac-prompt-when { color: var(--text-error); }
+.ac-prompt-panel button.ac-prompt-latest {
+	position: absolute;
+	bottom: 6px;
+	left: 50%;
+	width: 28px;
+	height: 28px;
+	margin-left: -14px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 50%;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	visibility: hidden;
+}
+.ac-prompt-panel button.ac-prompt-latest.is-visible { visibility: visible; }
+
+.ac-prompt-entry { position: relative; display: flex; flex-direction: column; font-size: var(--font-ui-small); line-height: 1.45; }
+.ac-prompt-entry + .ac-prompt-entry { margin-top: 12px; }
+.ac-prompt-entry.is-you, .ac-prompt-said { display: flex; flex-direction: column; align-items: flex-end; }
+.ac-prompt-text {
+	max-width: 92%;
+	padding: 6px 10px;
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--text-normal) 9%, transparent);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.ac-prompt-text.is-folded { max-height: calc(4 * 1.45em + 6px); overflow: hidden; padding-bottom: 0; mask-image: linear-gradient(#000 55%, transparent); }
+.ac-prompt-panel button.ac-prompt-more { height: auto; padding: 2px 4px; background: none; box-shadow: none; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.ac-prompt-panel button.ac-prompt-more:hover { color: var(--text-normal); }
+.ac-prompt-meta { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
+.ac-prompt-meta.is-target { align-self: flex-end; max-width: 92%; margin: 2px 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-prompt-entry > .ac-logo, .ac-prompt-entry > .ac-logo svg { width: 20px; height: 20px; }
 .ac-prompt-entry.is-working .ac-logo { animation: ac-fade 1.2s ease-in-out infinite; }
-.ac-prompt-reply { font-size: var(--font-ui-small); overflow-wrap: anywhere; }
-.ac-prompt-reply > :first-child { margin-top: 4px; }
-.ac-prompt-reply > :last-child { margin-bottom: 4px; }
-.ac-prompt-entry.is-error .ac-prompt-reply, .ac-prompt-problem { font-size: var(--font-ui-small); color: var(--text-error); white-space: pre-wrap; }
-.ac-prompt-write { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+/* Over the end of the reply, so it takes no room of its own. */
+.ac-prompt-panel button.ac-prompt-copy { position: absolute; right: 0; bottom: 0; padding: 4px; border-radius: 6px; background: var(--background-primary); box-shadow: var(--shadow-s); opacity: 0; }
+.ac-prompt-copy svg { width: 14px; height: 14px; }
+.ac-prompt-entry:hover .ac-prompt-copy, .ac-prompt-panel button.ac-prompt-copy:focus-visible { opacity: 1; }
+.ac-prompt-reply { overflow-wrap: anywhere; }
+.ac-prompt-reply > :first-child { margin-top: 0; }
+.ac-prompt-reply > :last-child { margin-bottom: 0; }
+.ac-prompt-reply :is(h1, h2, h3, h4) { margin: 10px 0 4px; font-size: 1.08em; }
+.ac-prompt-reply :is(p, ul, ol) { margin-block: 6px; }
+.ac-prompt-reply :is(ul, ol) { padding-inline-start: 20px; }
+.ac-prompt-reply :is(pre, table) { max-width: 100%; overflow-x: auto; }
+.ac-prompt-entry.is-error .ac-prompt-reply, .ac-prompt-problem { color: var(--text-error); white-space: pre-wrap; }
+.ac-prompt-write { margin-top: 4px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
 .ac-prompt-write pre { max-height: 200px; overflow: auto; margin: 4px 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-normal); background: var(--background-secondary-alt); border-radius: var(--radius-s); }
-.ac-prompt-actions { display: flex; gap: 2px; margin-left: -4px; }
-.ac-prompt-foot { padding: 8px 12px 36px; border-top: 1px solid var(--background-modifier-border); }
-.ac-prompt-target { margin-bottom: 6px; font-size: var(--font-ui-smaller); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-prompt-actions { display: flex; margin: 2px 0 0 -4px; }
+.ac-prompt-actions .clickable-icon { padding: 4px; }
+.ac-prompt-actions svg { width: 14px; height: 14px; }
+
+.ac-prompt-foot { padding: 0 8px 8px; }
+.ac-prompt-composer { padding: 6px; border: 1px solid var(--background-modifier-border); border-radius: 16px; background: var(--background-primary); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+.ac-prompt-composer:focus-within { border-color: var(--background-modifier-border-focus); }
+.ac-prompt-composer.is-chat { display: flex; align-items: flex-end; }
+.ac-prompt-composer textarea.ac-prompt-box,
+.ac-prompt-composer textarea.ac-prompt-box:is(:hover, :focus) { min-height: 52px; padding: 6px 10px; border: none; box-shadow: none; background: transparent; font-size: var(--font-ui-small); line-height: 20px; }
+.ac-prompt-composer .ac-prompt-row { margin: 0; gap: 4px; }
+.ac-prompt-composer select.ac-prompt-agent { width: auto; max-width: 110px; padding-left: 8px; background-color: transparent; box-shadow: none; color: var(--text-muted); }
+.ac-prompt-composer select.ac-prompt-agent:hover { background-color: var(--background-modifier-hover); }
+.ac-prompt-target { flex: 1; min-width: 0; font-size: var(--font-ui-smaller); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-prompt-row button.ac-prompt-send { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 10px; background: var(--ac-clay); color: #fff; box-shadow: none; }
+.ac-prompt-row button.ac-prompt-send:hover { background: color-mix(in srgb, var(--ac-clay) 88%, #000); }
+.ac-prompt-row button.ac-prompt-send:disabled { background: color-mix(in srgb, var(--ac-clay) 40%, transparent); cursor: default; }
+.ac-prompt-send svg { width: 16px; height: 16px; }
+.ac-prompt-panel button.ac-prompt-send:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
 @media (prefers-reduced-motion: reduce) {
 	.ac-inline-cursor, .ac-prompt-entry.is-working .ac-logo { animation: none; }
 }
+
+/* ---- card shapes ---- */
+.ac-shape-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ac-shape-halo { fill: none; stroke: transparent; }
+.canvas-node.is-selected > .ac-shape-svg .ac-shape-halo,
+.canvas-node.is-focused > .ac-shape-svg .ac-shape-halo { stroke: var(--interactive-accent); }
+.canvas-node[data-ac-shape] .canvas-node-container {
+	background: transparent;
+	border-color: transparent !important;
+	box-shadow: none !important;
+	padding: var(--ac-inset-y, 0) var(--ac-inset-x, 0);
+}
+.canvas-node[data-ac-shape] .canvas-node-content { background: transparent; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-view { display: flex; flex-direction: column; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-sizer { flex: none !important; margin-block: auto !important; width: 100%; min-height: 0 !important; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]):not(.ac-kind-comm) .markdown-preview-sizer,
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]):not(.ac-kind-comm) .cm-content { text-align: center; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-view { scrollbar-gutter: auto; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-sizer::after { display: none; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-sizer > .markdown-preview-pusher + div > :first-child { margin-block-start: 0; }
+.canvas-node[data-ac-shape]:not([data-ac-shape="card"]) .markdown-preview-sizer > div:last-child > :last-child { margin-block-end: 0; }
+/* The card's editor, an iframe: same place as the finished text, so it doesn't jump when editing starts. */
+body[data-ac-editor] { background: transparent !important; }
+body[data-ac-editor="centered"] .cm-scroller { scrollbar-gutter: auto; }
+body[data-ac-editor="centered"] .cm-sizer { margin-block: auto; min-height: 0; height: auto; align-self: auto; }
+body[data-ac-editor="centered"] .cm-contentContainer { flex: none; min-height: 0; }
+body[data-ac-editor="centered"] .cm-content { padding-block: 0 !important; min-height: 0 !important; }
+body[data-ac-editor="centered"] .cm-line { text-align: center; }
+.canvas-node[data-ac-shape] .markdown-preview-sizer :is(ul, ol, pre, table) { text-align: start; }
+
+.ac-shape-icon { width: 20px; height: 16px; }
+.ac-style-panel {
+	position: absolute;
+	left: 12px;
+	top: 12px;
+	z-index: 20;
+	width: 250px;
+	max-height: calc(100% - 24px);
+	overflow-y: auto;
+	padding: 10px 12px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	cursor: default;
+}
+.ac-style-title { margin: 10px 0 5px; font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.ac-style-title:first-child { margin-top: 0; }
+.ac-style-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.ac-style-panel .ac-style-opt {
+	width: 50px;
+	height: 30px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-hover);
+	box-shadow: none;
+	color: var(--text-normal);
+}
+.ac-style-panel .ac-style-opt.ac-style-text { width: auto; height: 26px; padding: 0 7px; font-size: var(--font-ui-smaller); }
+.ac-style-panel .ac-style-opt:hover { border-color: var(--background-modifier-border-hover); }
+.ac-style-panel .ac-style-opt.is-active { border-color: var(--interactive-accent); background: hsla(var(--interactive-accent-hsl), 0.2); }
+.ac-style-panel .ac-swatch {
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border-hover);
+	border-radius: var(--radius-s);
+	background: var(--ac-swatch, var(--background-primary));
+	cursor: pointer;
+}
+.ac-style-panel .ac-swatch.is-active { background: var(--ac-swatch, var(--background-primary)); outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.ac-style-panel .ac-swatch-auto, .ac-style-panel .ac-swatch-auto.is-active { background: linear-gradient(135deg, var(--background-primary) 50%, var(--text-faint) 50%); }
+.ac-style-panel .ac-swatch-none, .ac-style-panel .ac-swatch-none.is-active { background: linear-gradient(to top right, var(--background-primary) 46%, var(--color-red) 46% 54%, var(--background-primary) 54%); }
+.ac-style-panel .ac-swatch-custom, .ac-style-panel .ac-swatch-custom.is-active { background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red); }
+.ac-swatch-custom::-webkit-color-swatch-wrapper { padding: 0; }
+.ac-swatch-custom::-webkit-color-swatch { border: none; border-radius: 3px; opacity: 0; }
+.ac-swatch-custom.is-active::-webkit-color-swatch { opacity: 1; }
+.ac-style-panel .ac-style-opt:focus-visible, .ac-style-panel .ac-swatch:focus-visible { box-shadow: 0 0 0 2px var(--background-modifier-border-focus); }
+
+/* ---------- image export ---------- */
+.ac-exporting .ac-export-hidden { opacity: 0 !important; transition: none !important; }
+.ac-exporting :is(.canvas-background, .canvas-menu-container, .ac-style-panel, .ac-inline-popup, .ac-badge-agent) { display: none !important; }
+.ac-exporting-body .status-bar { visibility: hidden; }
+.ac-export-progress { flex: none; align-self: center; padding: 0 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); font-variant-numeric: tabular-nums; }

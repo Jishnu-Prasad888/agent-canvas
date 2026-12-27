@@ -72,6 +72,71 @@ var KINDS = [
   { kind: "risk", label: "Risk / bug", color: "1", icon: "alert-triangle", prefixes: ["risk", "bug", "issue"], description: "A risk, bug or blocker" },
   { kind: "note", label: "Note", color: "", icon: "sticky-note", prefixes: ["note"], description: "General note" }
 ];
+/** Looks a text card can have besides its colour. Stored as extra fields on the node in the .canvas file. */
+var SHAPES = [
+  { id: "rectangle", label: "Rectangle" },
+  { id: "pill", label: "Pill" },
+  { id: "ellipse", label: "Ellipse" },
+  { id: "diamond", label: "Diamond" },
+  { id: "hexagon", label: "Hexagon" },
+  { id: "cylinder", label: "Cylinder" },
+  { id: "note", label: "Note" }
+];
+var STYLE_VALUES = {
+  shape: SHAPES.map((x) => x.id),
+  fillStyle: ["solid", "hachure", "cross-hatch"],
+  strokeStyle: ["solid", "dashed", "dotted"],
+  strokeWidth: ["thin", "bold", "extra"],
+  sloppiness: ["hand-drawn"]
+};
+var STYLE_FIELDS = ["shape", "fill", "fillStyle", "strokeStyle", "strokeWidth", "sloppiness"];
+var isColor = (v) => /^[1-6]$/.test(v) || /^#[0-9a-f]{6}$/i.test(v);
+/** The valid style fields of a node; anything unknown (another plugin's or a newer version's value) is ignored. */
+function readStyle(d) {
+  const out = {};
+  if (d.type !== "text") return out;
+  for (const k of STYLE_FIELDS) {
+    const v = d[k];
+    if (typeof v !== "string") continue;
+    if (k === "fill" ? v === "none" || isColor(v) : STYLE_VALUES[k].includes(v)) out[k] = v;
+  }
+  return out;
+}
+/** Set style fields from a tool call. "" clears a field. Throws on values that would silently do nothing. */
+function assignStyle(node, spec) {
+  for (const k of STYLE_FIELDS) {
+    const v = spec[k];
+    if (v === void 0) continue;
+    if (node.type !== "text") throw new Error(`${k} only works on text cards`);
+    if (v === "") {
+      delete node[k];
+      continue;
+    }
+    if (readStyle({ type: "text", [k]: v })[k] === void 0) throw new Error(`Invalid ${k} "${v}". Use ${k === "fill" ? '"1"-"6", #rrggbb or none' : STYLE_VALUES[k].join(", ")}`);
+    node[k] = v;
+  }
+}
+/** Check a tool call's styles before anything is changed. */
+function checkStyle(spec) {
+  assignStyle({ type: spec.type ?? (spec.file ? "file" : spec.url ? "link" : "text") }, spec);
+}
+/** Space between a shape's bounding box and the largest text box that fits in it. */
+function shapeInsets(shape, w, h) {
+  switch (shape) {
+    case "ellipse":
+      return { x: w * 0.147, y: h * 0.147 };
+    case "diamond":
+      return { x: w * 0.25, y: h * 0.25 };
+    case "hexagon":
+      return { x: Math.min(w * 0.18, h * 0.5) * 0.8, y: 0 };
+    case "pill":
+      return { x: Math.min(w, h) * 0.2, y: 0 };
+    case "cylinder":
+      return { x: 0, y: Math.min(h * 0.2, w * 0.14) };
+    default:
+      return { x: 0, y: 0 };
+  }
+}
 function kindDef(kind) {
   if (!kind) return void 0;
   return KINDS.find((k) => k.kind === kind.toLowerCase());
@@ -195,7 +260,12 @@ function defaultSize(spec) {
   if (type === "group") return { w: 600, h: 400 };
   const t = spec.text ?? "";
   const lines = t.split("\n").reduce((acc, l) => acc + Math.max(1, Math.ceil(l.length / 38)), 0);
-  return { w: 300, h: Math.min(520, Math.max(80, 30 + lines * 26)) };
+  const h = Math.min(520, Math.max(80, 30 + lines * 26));
+  // Same text area as a plain card, plus what the shape cuts off.
+  if (spec.shape === "diamond") return { w: 440, h: Math.max(180, Math.round(h * 2 / 20) * 20) };
+  if (spec.shape === "ellipse") return { w: 360, h: Math.max(120, Math.round(h * 1.45 / 20) * 20) };
+  if (spec.shape === "cylinder") return { w: 300, h: h + 60 };
+  return { w: 300, h };
 }
 function addItems(d, nodes = [], edges = []) {
   const ids = {};
@@ -223,6 +293,7 @@ function addItems(d, nodes = [], edges = []) {
     if (type === "group" && spec.label) node.label = spec.label;
     const color = spec.color ?? (kd?.color || void 0);
     if (color) node.color = color;
+    assignStyle(node, spec);
     d.nodes.push(node);
     created.push(node);
     if (spec.ref) ids[spec.ref] = node.id;
@@ -290,7 +361,7 @@ function oneLine(s, max) {
 }
 function describeNode(n, max = 160) {
   const kd = n.type === "text" ? detectKind(n.text) : void 0;
-  const color = n.color ? ` color=${n.color}` : "";
+  const color = (n.color ? ` color=${n.color}` : "") + Object.entries(readStyle(n)).map(([k, v]) => ` ${k}=${v}`).join("");
   const pos = ` @(${Math.round(n.x)},${Math.round(n.y)} ${Math.round(n.width)}\xD7${Math.round(n.height)})`;
   switch (n.type) {
     case "text":
@@ -1242,6 +1313,15 @@ ${kinds}
 Edge labels pick colours too:
 ${edges}
 
+## Shapes and styles (text cards only)
+Set these on canvas_add nodes or with canvas_update; "" resets one. They are for you to use wherever they make a canvas easier to read, not only in diagrams.
+- \`shape\`: ${SHAPES.map((x) => x.id).join(", ")}. Leave it out for a normal card.
+- \`color\` is the outline, \`fill\` the background ("1"-"6", #rrggbb or "none"). Without \`fill\` a card gets a light tint of its colour; set it to make key cards stand out.
+- \`fillStyle\`: solid, hachure, cross-hatch. \`strokeStyle\`: solid, dashed, dotted. \`strokeWidth\`: thin, bold, extra. \`sloppiness\`: hand-drawn.
+- Give each style one meaning and keep to it: for example dashed = proposed, optional or outside the system; hachure = planned, not built yet;
+  bold = the main path or the card to read first; hand-drawn = a rough idea. Two or three styles per canvas is enough. Explain them in the legend.
+- Keep plan steps, comm: cards and cards with long text as normal cards. When you restyle the user's cards, change only what they asked for.
+
 ## Diagrams
 Draw a diagram on the canvas when the user asks for one, or when the answer is best explained as one even if they didn't ask:
 system designs and architecture, request paths, data flows, pipelines, sequences, state machines, dependencies, data models, decision trees.
@@ -1256,7 +1336,10 @@ Skip it for simple facts, short answers and small edits. If the user asked for a
   2 orange = queues, jobs, async work; 3 yellow = external or third-party systems, decision points; 1 red = errors, failure paths, security boundaries.
   Give an edge the colour of the flow it belongs to: 5 for the main request path, 4 for responses and success, 2 for async, 1 for errors, 6 for data access.
   If these roles don't fit the subject, choose others, and use each colour for one meaning only.
-- Add a small legend card saying what the colours mean, placed beside the diagram. It is the only card that needs no edge.
+- Give text cards a \`shape\` by role: cylinder = databases and storage, diamond = decisions, ellipse or pill = start and end points,
+  hexagon = external systems, note = remarks; leave ordinary components without one. Text gets half the width and height in a diamond
+  and about 70% in an ellipse, so make those cards larger or leave the size out.
+- Add a small legend card saying what the colours, shapes and line styles mean, placed beside the diagram. It is the only card that needs no edge.
 - Lay it out in one direction (left to right for request paths, top to bottom for hierarchies) with explicit x, y, width and height, in free space
   next to the card it answers. Size cards so all text shows without scrolling (usually 260-360 wide). Leave at least 160 px between connected cards,
   and more for long labels (about 8 px per character plus 80), so labels and arrows stay readable. Cards must not overlap and edges should not cross cards.
@@ -2109,6 +2192,14 @@ var http = __toESM(require("http"));
 var import_crypto = require("crypto");
 var import_obsidian5 = require("obsidian");
 var PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+var styleSchema = {
+  shape: { type: "string", enum: ["", ...STYLE_VALUES.shape], description: "Shape of a text card. Default: a normal rounded card" },
+  fill: { type: "string", description: 'Background of a text card: "1"-"6", #rrggbb or "none". Default: a light tint of its colour' },
+  fillStyle: { type: "string", enum: ["", ...STYLE_VALUES.fillStyle] },
+  strokeStyle: { type: "string", enum: ["", ...STYLE_VALUES.strokeStyle] },
+  strokeWidth: { type: "string", enum: ["", ...STYLE_VALUES.strokeWidth] },
+  sloppiness: { type: "string", enum: ["", ...STYLE_VALUES.sloppiness], description: "hand-drawn gives a sketched outline" }
+};
 var nodeSchema = {
   type: "object",
   properties: {
@@ -2120,6 +2211,7 @@ var nodeSchema = {
     label: { type: "string", description: "Group label" },
     kind: { type: "string", enum: ["plan", "todo", "doing", "done", "decision", "question", "idea", "risk", "note"], description: "Semantic kind; sets colour and prefix" },
     color: { type: "string", description: '"1"-"6" (red, orange, yellow, green, cyan, purple) or #hex; overrides kind colour' },
+    ...styleSchema,
     near: { type: "string", description: "Existing node id or ref to place this next to" },
     side: { type: "string", enum: ["right", "left", "below", "above"] },
     x: { type: "number" },
@@ -2319,7 +2411,7 @@ var McpServer = class {
     return [
       {
         name: "canvas_guide",
-        description: "Conventions for drawing on Agent Canvas: colours, kinds, edge labels, style. Read once before editing canvases.",
+        description: "Conventions for drawing on Agent Canvas: colours, kinds, shapes and styles, edge labels, diagrams. Read once before editing canvases.",
         inputSchema: { type: "object", properties: {} },
         handler: async () => canvasGuide(s())
       },
@@ -2347,13 +2439,14 @@ var McpServer = class {
         description: "Add cards (text, file, link, group) and edges to a canvas in one call. Positions are optional: use `near` to place cards next to an existing node. Returns the new ids (ref \u2192 id).",
         inputSchema: { type: "object", properties: { canvas: { type: "string" }, nodes: { type: "array", items: nodeSchema }, edges: { type: "array", items: edgeSchema } }, required: ["canvas"] },
         handler: async (a) => {
+          (a.nodes ?? []).forEach(checkStyle);
           const r = await mutateCanvas(this.app, this.canvasFile(a.canvas), (d) => addItems(d, a.nodes ?? [], a.edges ?? []));
           return JSON.stringify({ nodes: r.created.map((n) => ({ id: n.id, type: n.type, x: n.x, y: n.y })), refs: r.ids, edges: r.edgeIds });
         }
       },
       {
         name: "canvas_update",
-        description: "Update a node (text, kind, colour, position, size, label, file) or an edge (label, colour) by id.",
+        description: "Update a node (text, kind, colour, shape and style, position, size, label, file) or an edge (label, colour) by id.",
         inputSchema: {
           type: "object",
           properties: {
@@ -2362,6 +2455,7 @@ var McpServer = class {
             text: { type: "string" },
             kind: { type: "string" },
             color: { type: "string", description: '"" clears the colour' },
+            ...styleSchema,
             label: { type: "string" },
             file: { type: "string" },
             x: { type: "number" },
@@ -2372,6 +2466,7 @@ var McpServer = class {
           required: ["canvas", "id"]
         },
         handler: async (a) => {
+          checkStyle({ ...a, type: "text" });
           return mutateCanvas(this.app, this.canvasFile(a.canvas), (d) => {
             const n = getNode(d, a.id);
             if (n) {
@@ -2384,6 +2479,7 @@ var McpServer = class {
                   else delete n.color;
                 }
               }
+              assignStyle(n, a);
               for (const k of ["x", "y", "width", "height", "label", "file"]) if (a[k] !== void 0) n[k] = a[k];
               if (a.color !== void 0) {
                 if (a.color) n.color = a.color;
@@ -2573,6 +2669,11 @@ var Decorator = class {
         } catch (e) {
           console.warn("[agent-canvas] decorate failed", e);
         }
+        try {
+          this.plugin.shapes.drawAll(canvas);
+        } catch (e) {
+          console.warn("[agent-canvas] shapes failed", e);
+        }
       }
     }
   }
@@ -2745,6 +2846,346 @@ var Decorator = class {
   }
 };
 
+// src/shapes.ts
+var SVG_NS = "http://www.w3.org/2000/svg";
+var STROKE_PX = { thin: 1.5, bold: 4, extra: 6 };
+function svgEl(parent, tag, attrs = {}) {
+  const el = parent.ownerDocument.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  parent.appendChild(el);
+  return el;
+}
+/** Outline of a shape in a w \xD7 h box, with its stroke kept inside by p. `detail` is drawn on top, unfilled. */
+function shapePath(shape, w, h, p) {
+  const r = w - p, b = h - p, cx = w / 2, cy = h / 2;
+  const round = (q) => `M${p + q} ${p}H${r - q}A${q} ${q} 0 0 1 ${r} ${p + q}V${b - q}A${q} ${q} 0 0 1 ${r - q} ${b}H${p + q}A${q} ${q} 0 0 1 ${p} ${b - q}V${p + q}A${q} ${q} 0 0 1 ${p + q} ${p}Z`;
+  switch (shape) {
+    case "rectangle":
+      return { outline: `M${p} ${p}H${r}V${b}H${p}Z` };
+    case "pill":
+      return { outline: round(Math.min(r - p, b - p) / 2) };
+    case "ellipse":
+      return { outline: `M${p} ${cy}A${cx - p} ${cy - p} 0 0 1 ${r} ${cy}A${cx - p} ${cy - p} 0 0 1 ${p} ${cy}Z` };
+    case "diamond":
+      return { outline: `M${cx} ${p}L${r} ${cy}L${cx} ${b}L${p} ${cy}Z` };
+    case "hexagon": {
+      const q = Math.min(w * 0.18, h * 0.5);
+      return { outline: `M${p + q} ${p}H${r - q}L${r} ${cy}L${r - q} ${b}H${p + q}L${p} ${cy}Z` };
+    }
+    case "cylinder": {
+      const ry = Math.min(h * 0.2, w * 0.14) / 2, rx = cx - p;
+      return {
+        outline: `M${p} ${p + ry}A${rx} ${ry} 0 0 1 ${r} ${p + ry}V${b - ry}A${rx} ${ry} 0 0 1 ${p} ${b - ry}Z`,
+        detail: `M${p} ${p + ry}A${rx} ${ry} 0 0 0 ${r} ${p + ry}`
+      };
+    }
+    case "note": {
+      const q = Math.min(28, w * 0.2, h * 0.3);
+      return { outline: `M${p} ${p}H${r - q}L${r} ${p + q}V${b}H${p}Z`, detail: `M${r - q} ${p}V${p + q}H${r}` };
+    }
+    default:
+      return { outline: round(Math.min(8, (r - p) / 2, (b - p) / 2)) };
+  }
+}
+function cssColor(c, fallback) {
+  const preset = ["red", "orange", "yellow", "green", "cyan", "purple"][Number(c) - 1];
+  if (preset) return `rgb(var(--color-${preset}-rgb))`;
+  return c && isColor(c) ? c : fallback;
+}
+var Shapes = class {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.unpatch = [];
+    this.patched = /* @__PURE__ */ new Map();
+    this.panel = null;
+  }
+  /** Hook into a canvas. Obsidian has no API for this, so each hook is optional: without it the 1 s refresh still draws shapes. */
+  install(canvas) {
+    const self = this;
+    const node = canvas.nodes?.values?.().next().value;
+    if (node) {
+      // The topmost class with a method is shared by all card types.
+      const owner = (name) => {
+        let found = null;
+        for (let p = Object.getPrototypeOf(node); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) if (Object.prototype.hasOwnProperty.call(p, name)) found = p;
+        return found;
+      };
+      this.patch(owner("render"), "render", (n) => self.draw(n));
+      this.patch(owner("setIsEditing"), "setIsEditing", (n) => self.styleEditor(n));
+    }
+    if (canvas.menu) this.patch(Object.getPrototypeOf(canvas.menu), "render", (menu) => self.onMenu(menu));
+    const bar = canvas.cardMenuEl;
+    if (bar && !bar.querySelector(".ac-shape-add")) {
+      const b = bar.createDiv({ cls: "canvas-card-menu-button ac-shape-add", attr: { "aria-label": "Add a shape", "data-tooltip-position": "top", role: "button", tabindex: "0" } });
+      (0, import_obsidian6.setIcon)(b, "shapes");
+      const open = (e) => {
+        e.stopPropagation();
+        const r = b.getBoundingClientRect();
+        const menu = new import_obsidian6.Menu();
+        for (const s of SHAPES) menu.addItem((i) => {
+          i.setTitle(s.label).onClick(() => self.add(canvas, s.id));
+          if (i.iconEl) i.setIcon("square"), self.icon(i.iconEl, s.id);
+        });
+        menu.showAtPosition({ x: r.left, y: r.top }, b.ownerDocument);
+      };
+      b.addEventListener("click", open);
+      b.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), open(e)));
+    }
+  }
+  patch(proto, name, after) {
+    if (!proto || this.patched.get(proto)?.has(name) || typeof proto[name] !== "function") return;
+    this.patched.set(proto, (this.patched.get(proto) ?? /* @__PURE__ */ new Set()).add(name));
+    const original = proto[name];
+    const active = { on: true };
+    const wrapped = function(...args) {
+      const result = original.apply(this, args);
+      if (active.on) {
+        try {
+          after(this);
+        } catch (e) {
+          console.warn("[agent-canvas] shapes", e);
+        }
+      }
+      return result;
+    };
+    proto[name] = wrapped;
+    this.unpatch.push(() => {
+      active.on = false;
+      // Another plugin may have wrapped ours since: then leave it in place, switched off.
+      if (proto[name] === wrapped) proto[name] = original;
+    });
+  }
+  uninstall() {
+    for (const f of this.unpatch) f();
+    this.closePanel();
+    for (const leaf of canvasLeaves(this.plugin.app)) {
+      const canvas = leaf.view?.canvas;
+      canvas?.cardMenuEl?.querySelector(".ac-shape-add")?.remove();
+      canvas?.menu?.menuEl?.querySelector(".ac-style-btn")?.remove();
+      for (const n of canvas?.nodes?.values?.() ?? []) this.erase(n);
+    }
+  }
+  erase(node) {
+    const el = node.nodeEl;
+    if (!el?.dataset.acShape) return;
+    delete el.dataset.acShape;
+    delete el.dataset.acShapeSig;
+    el.querySelector(":scope > .ac-shape-svg")?.remove();
+  }
+  /** The editor of a card is an iframe, where our selectors on the card don't reach: mark its body instead. */
+  styleEditor(node) {
+    const el = node.nodeEl;
+    const body = el?.querySelector("iframe.embed-iframe")?.contentDocument?.body;
+    if (!body || !node.isEditing) return;
+    const shape = el.dataset.acShape;
+    if (!shape) delete body.dataset.acEditor;
+    else body.dataset.acEditor = shape === "card" || parseComm(node.text) ? "card" : "centered";
+  }
+  drawAll(canvas) {
+    this.install(canvas);
+    for (const n of canvas.nodes?.values?.() ?? []) this.draw(n);
+  }
+  draw(node) {
+    const el = node.nodeEl;
+    if (!el || typeof node.text !== "string") return;
+    const data = node.getData();
+    const style = readStyle(data);
+    if (!Object.keys(style).length) return this.erase(node);
+    const w = Math.round(data.width), h = Math.round(data.height);
+    const sig = JSON.stringify([style, data.color, w, h]);
+    if (el.dataset.acShapeSig === sig && el.querySelector(":scope > .ac-shape-svg")) return;
+    el.dataset.acShapeSig = sig;
+    el.dataset.acShape = style.shape ?? "card";
+    const inset = shapeInsets(style.shape, w, h);
+    el.style.setProperty("--ac-inset-x", `${Math.round(inset.x)}px`);
+    el.style.setProperty("--ac-inset-y", `${Math.round(inset.y)}px`);
+    el.querySelector(":scope > .ac-shape-svg")?.remove();
+    const svg = svgEl(el, "svg", { class: "ac-shape-svg", viewBox: `0 0 ${w} ${h}`, "aria-hidden": "true" });
+    el.prepend(svg);
+    this.paint(svg, style, data.color, w, h, node.id);
+    this.styleEditor(node);
+  }
+  paint(svg, style, color, w, h, id) {
+    const width = STROKE_PX[style.strokeWidth] ?? 2.5;
+    const { outline, detail } = shapePath(style.shape, w, h, width / 2);
+    const stroke = cssColor(color, "var(--ac-shape-stroke, var(--text-faint))");
+    const tint = cssColor(style.fill, style.fill ? null : cssColor(color, null));
+    const defs = svgEl(svg, "defs");
+    const g = svgEl(svg, "g");
+    if (style.sloppiness) {
+      const f = svgEl(defs, "filter", { id: `ac-rough-${id}`, filterUnits: "userSpaceOnUse", x: -12, y: -12, width: w + 24, height: h + 24 });
+      svgEl(f, "feTurbulence", { type: "fractalNoise", baseFrequency: 0.018, numOctaves: 2, seed: parseInt(id.slice(0, 4), 16) || 1, result: "n" });
+      svgEl(f, "feDisplacementMap", { in: "SourceGraphic", in2: "n", scale: 9, xChannelSelector: "R", yChannelSelector: "G" });
+      g.setAttribute("filter", `url(#ac-rough-${id})`);
+    }
+    svgEl(g, "path", { class: "ac-shape-halo", d: outline, "stroke-width": width + 6 });
+    if (style.fill !== "none") {
+      const base = svgEl(g, "path", { d: outline });
+      const solid = !style.fillStyle || style.fillStyle === "solid";
+      base.style.fill = solid && tint ? `color-mix(in srgb, ${tint} ${style.fill ? 30 : 10}%, var(--background-primary))` : "var(--background-primary)";
+      if (!solid) {
+        const p = svgEl(defs, "pattern", { id: `ac-fill-${id}`, width: 9, height: 9, patternUnits: "userSpaceOnUse", patternTransform: "rotate(-45)" });
+        const line = svgEl(p, "path", { d: style.fillStyle === "hachure" ? "M0 4.5H9" : "M0 4.5H9M4.5 0V9", "stroke-width": 1.4, fill: "none" });
+        line.style.stroke = `color-mix(in srgb, ${tint ?? stroke} 45%, var(--background-primary))`;
+        svgEl(g, "path", { d: outline, fill: `url(#ac-fill-${id})` });
+      }
+    }
+    for (const d of [outline, detail]) {
+      if (!d) continue;
+      const line = svgEl(g, "path", { d, fill: "none", "stroke-width": width, "stroke-linejoin": "round" });
+      line.style.stroke = stroke;
+      if (style.strokeStyle === "dashed") line.setAttribute("stroke-dasharray", `${width * 4} ${width * 3}`);
+      if (style.strokeStyle === "dotted") {
+        line.setAttribute("stroke-dasharray", `0.1 ${width * 2.6}`);
+        line.setAttribute("stroke-linecap", "round");
+      }
+    }
+  }
+  /** A small drawing of a shape, for menus and buttons. */
+  icon(el, shape) {
+    el.empty();
+    const svg = svgEl(el, "svg", { class: "svg-icon ac-shape-icon", viewBox: "0 0 24 18" });
+    const { outline, detail } = shape ? shapePath(shape, 24, 18, 1.5) : { outline: "M5 1.5H19A3 3 0 0 1 22 4.5V13.5A3 3 0 0 1 19 16.5H5A3 3 0 0 1 2 13.5V4.5A3 3 0 0 1 5 1.5Z" };
+    for (const d of [outline, detail]) if (d) svgEl(svg, "path", { d, fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linejoin": "round" });
+  }
+  // ---------- adding ----------
+  add(canvas, shape) {
+    if (canvas.readonly) return;
+    const s = { ...defaultSize({ type: "text", text: "", shape }) };
+    const c = canvas.posCenter();
+    const size = { width: s.w, height: s.h };
+    const pos = { x: Math.round(c.x - s.w / 2), y: Math.round(c.y - s.h / 2) };
+    const node = canvas.createTextNode({ pos, size, text: "", save: false, focus: false });
+    node.setData({ ...node.getData(), shape });
+    this.install(canvas);
+    this.draw(node);
+    canvas.requestSave();
+    canvas.selectOnly(node);
+    window.setTimeout(() => node.startEditing?.(), 50);
+  }
+  // ---------- style panel ----------
+  selected(canvas) {
+    return Array.from(canvas?.selection ?? []).filter((n) => n?.nodeEl && typeof n.text === "string" && n.getData().type === "text");
+  }
+  onMenu(menu) {
+    const canvas = menu.canvas;
+    const nodes = canvas.readonly ? [] : this.selected(canvas);
+    if (!nodes.length) {
+      if (this.panel?.canvas === canvas && !canvas.isDragging) this.closePanel();
+      return;
+    }
+    if (this.panel?.canvas === canvas) this.fillPanel();
+    if (!menu.menuEl.childElementCount || menu.menuEl.querySelector(":scope > .ac-style-btn")) return;
+    const b = menu.menuEl.createEl("button", { cls: "clickable-icon ac-style-btn", attr: { "aria-label": "Shape and style", "data-tooltip-position": "top" } });
+    (0, import_obsidian6.setIcon)(b, "shapes");
+    b.toggleClass("is-active", this.panel?.canvas === canvas);
+    b.addEventListener("click", () => {
+      const open = this.panel?.canvas !== canvas;
+      this.closePanel();
+      if (open) this.openPanel(canvas);
+      b.toggleClass("is-active", open);
+    });
+  }
+  openPanel(canvas) {
+    const el = canvas.wrapperEl.createDiv({ cls: "ac-style-panel", attr: { role: "group", "aria-label": "Shape and style" } });
+    // The canvas pans, zooms, deselects and creates cards on these.
+    for (const t of ["pointerdown", "dblclick", "contextmenu"]) el.addEventListener(t, (e) => e.stopPropagation());
+    el.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
+    this.panel = { canvas, el, sig: "" };
+    this.fillPanel();
+  }
+  closePanel() {
+    this.panel?.el.remove();
+    this.panel = null;
+  }
+  fillPanel() {
+    const { canvas, el } = this.panel;
+    const nodes = this.selected(canvas);
+    const datas = nodes.map((n) => n.getData());
+    /** The value all selected cards share, or null if they differ. */
+    const common = (k) => {
+      const vals = new Set(datas.map((d) => (k === "color" ? d.color : readStyle(d)[k]) || ""));
+      return vals.size === 1 ? [...vals][0] : null;
+    };
+    const sig = JSON.stringify([nodes.map((n) => n.id), ["color", ...STYLE_FIELDS].map(common)]);
+    if (sig === this.panel.sig) return;
+    // Redrawing would close the colour picker the user is dragging in.
+    const ids = nodes.map((n) => n.id).join();
+    if (ids === this.panel.ids && el.contains(el.ownerDocument.activeElement) && el.ownerDocument.activeElement.type === "color") return;
+    this.panel.ids = ids;
+    this.panel.sig = sig;
+    const focused = el.contains(el.ownerDocument.activeElement) ? el.ownerDocument.activeElement.dataset.acKey : null;
+    el.empty();
+    const section = (title) => {
+      el.createDiv({ cls: "ac-style-title", text: title });
+      return el.createDiv({ cls: "ac-style-row", attr: { role: "group", "aria-label": title } });
+    };
+    const option = (row, field, value, label, cls) => {
+      const on = common(field) === value;
+      const b = row.createEl("button", { cls: `ac-style-opt ${cls ?? ""}`, attr: { "aria-label": label, "aria-pressed": String(on), "data-ac-key": `${field}:${value}` } });
+      b.toggleClass("is-active", on);
+      b.addEventListener("click", () => this.set(canvas, field, value));
+      return b;
+    };
+    const shapes = section("Shape");
+    for (const s of [{ id: "", label: "Card" }, ...SHAPES]) this.icon(option(shapes, "shape", s.id, s.label), s.id);
+    const colors = (title, field, first) => {
+      const row = section(title);
+      for (const [v, label] of first) option(row, field, v, label, v === "none" ? "ac-swatch ac-swatch-none" : "ac-swatch ac-swatch-auto");
+      ["Red", "Orange", "Yellow", "Green", "Cyan", "Purple"].forEach((name, i) => {
+        option(row, field, String(i + 1), name, "ac-swatch").style.setProperty("--ac-swatch", cssColor(String(i + 1)));
+      });
+      const cur = common(field);
+      const custom = row.createEl("input", { cls: "ac-swatch ac-swatch-custom", type: "color", attr: { "aria-label": `Custom ${title.toLowerCase()} colour`, "data-ac-key": `${field}:custom` } });
+      custom.value = cur?.startsWith("#") ? cur : "#888888";
+      custom.toggleClass("is-active", !!cur?.startsWith("#"));
+      custom.addEventListener("input", () => this.set(canvas, field, custom.value, false));
+      custom.addEventListener("change", () => canvas.requestSave());
+    };
+    colors("Stroke", "color", [["", "Default"]]);
+    colors("Background", "fill", [["", "Match the stroke"], ["none", "Transparent"]]);
+    const choices = (title, field, list) => {
+      const row = section(title);
+      for (const [v, label] of list) option(row, field, v, label, "ac-style-text").setText(label);
+    };
+    choices("Fill", "fillStyle", [["", "Solid"], ["hachure", "Hachure"], ["cross-hatch", "Cross-hatch"]]);
+    choices("Stroke width", "strokeWidth", [["thin", "Thin"], ["", "Normal"], ["bold", "Bold"], ["extra", "Extra"]]);
+    choices("Stroke style", "strokeStyle", [["", "Solid"], ["dashed", "Dashed"], ["dotted", "Dotted"]]);
+    choices("Line", "sloppiness", [["", "Neat"], ["hand-drawn", "Hand-drawn"]]);
+    if (focused) el.querySelector(`[data-ac-key="${focused}"]`)?.focus();
+  }
+  set(canvas, field, value, save = true) {
+    const nodes = this.selected(canvas);
+    for (const n of nodes) {
+      if (field === "color") n.setColor(value);
+      else {
+        const d = n.getData();
+        if (value) d[field] = value;
+        else delete d[field];
+        n.setData(d);
+      }
+      this.draw(n);
+      if (field === "shape") this.fit(n);
+    }
+    if (save) canvas.requestSave();
+    if (this.panel) this.fillPanel();
+  }
+  /** Grow a card whose text no longer fits in its new shape, as Excalidraw does. */
+  fit(node) {
+    const view = node.nodeEl.querySelector(".markdown-preview-view");
+    if (!view?.clientHeight || !readStyle(node.getData()).shape) return;
+    for (let i = 0; i < 6; i++) {
+      const over = view.scrollHeight - view.clientHeight;
+      if (over <= 1) return;
+      const { x, y, width, height } = node.getData();
+      const inner = 1 - 2 * shapeInsets(readStyle(node.getData()).shape, width, height).y / height;
+      node.moveAndResize({ x, y, width, height: Math.ceil((height + over / inner) / 10) * 10 });
+      node.nodeEl.style.height = `${node.height}px`;
+      this.draw(node);
+    }
+  }
+};
+
 // src/inline.ts
 // Prompt an agent from anywhere: a selection, the cursor, a canvas card or an empty spot on a canvas.
 // The agent returns its edit as text (see inlineSystemPrompt); the plugin applies it, so it works with any CLI agent
@@ -2886,7 +3327,7 @@ If they only asked a question, use no tags and nothing is changed. Never ask for
 - <write>Markdown</write>: create ONE new text card at the place the user pointed to.
 - <card id="NODE_ID">full new text</card>: replace the text of an existing text card. Repeat for several cards.
 - <delete_card id="NODE_ID"/>: delete a card. Only when asked.
-${p.mcpAvailable ? "- For anything else (diagrams, several new cards, edges, plans, moving, colours) use the agent-canvas MCP tools directly, and don't repeat that work in tags." : "Other canvas changes are not possible in this run; say so if they are needed."}
+${p.mcpAvailable ? "- For anything else (diagrams, several new cards, edges, plans, moving, colours, shapes and styles) use the agent-canvas MCP tools directly, and don't repeat that work in tags." : "Other canvas changes are not possible in this run; say so if they are needed."}
 
 ${guide}`;
   }
@@ -3616,32 +4057,28 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     (0, import_obsidian8.setIcon)(this.backEl, "arrow-left");
     this.backEl.addEventListener("click", () => this.show("list"));
     this.titleEl2 = head.createDiv({ cls: "ac-prompt-title" });
-    const button = (icon, label, fn) => {
-      const b = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
-      (0, import_obsidian8.setIcon)(b, icon);
-      b.addEventListener("click", fn);
-    };
-    const withPath = (fn) => () => {
-      const p = this.plugin.inline.currentPath();
-      if (p) fn(p);
-    };
-    button("folder-cog", "What agents can use for this file", withPath((p) => new AccessSettingsModal(this.app, this.plugin, p).open()));
-    button("message-square-plus", "Start prompts afresh (the agent forgets earlier ones)", withPath((p) => void this.plugin.inline.newConversation(p)));
-    button("trash-2", "Clear this file's prompts", withPath((p) => {
-      const m = new import_obsidian8.Modal(this.app);
-      m.titleEl.setText("Clear this file's prompt history?");
-      m.contentEl.createEl("p", { text: "The prompts and replies are deleted. Your note or canvas, card chats and threads are not changed." });
-      new import_obsidian8.Setting(m.contentEl).addButton((b) => b.setButtonText("Cancel").onClick(() => m.close())).addButton((b) => b.setButtonText("Clear history").setWarning().onClick(() => {
-        m.close();
-        void this.plugin.inline.clear(p);
-      }));
-      m.open();
-    }));
-    this.listEl = root.createDiv({ cls: "ac-prompt-list" });
+    this.toolsEl = head.createDiv({ cls: "ac-prompt-tools" });
+    const body = root.createDiv({ cls: "ac-prompt-body" });
+    this.listEl = body.createDiv({ cls: "ac-prompt-list" });
+    this.latestEl = body.createEl("button", { cls: "ac-prompt-latest", attr: { "aria-label": "Go to the latest message" } });
+    (0, import_obsidian8.setIcon)(this.latestEl, "arrow-down");
+    this.latestEl.addEventListener("click", () => this.listEl.scrollTo({ top: this.listEl.scrollHeight }));
+    this.listEl.addEventListener("scroll", () => this.updateLatest(), { passive: true });
+    const resized = new ResizeObserver(() => {
+      this.updateLatest();
+      this.clearStatusBar();
+    });
+    resized.observe(this.listEl);
+    const statusBar = this.app.statusBar?.containerEl;
+    if (statusBar) resized.observe(statusBar);
+    this.register(() => resized.disconnect());
     const foot = root.createDiv({ cls: "ac-prompt-foot" });
-    this.chipEl = foot.createDiv({ cls: "ac-prompt-target" });
-    this.ta = promptBox(foot, "Ask something, or say what to edit…", 3, () => void this.submit());
-    this.rowEl = foot.createDiv({ cls: "ac-prompt-row" });
+    this.footEl = foot;
+    const box = foot.createDiv({ cls: "ac-prompt-composer" });
+    this.ta = promptBox(box, "Ask something, or say what to edit…", 2, () => void this.submit());
+    this.ta.addEventListener("input", () => this.updateSend());
+    this.boxEl = box;
+    this.rowEl = box.createDiv({ cls: "ac-prompt-row" });
     // Read the cursor before the click moves focus here (leaving a canvas card closes its editor).
     this.ta.addEventListener("pointerdown", () => {
       if (activeDocument.activeElement !== this.ta) void this.retarget();
@@ -3670,7 +4107,73 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     this.updateChip();
   }
   updateChip() {
-    this.chipEl?.setText(this.chat ? `Replying in \u201C${this.chat.title}\u201D` : this.target ? this.plugin.inline.describe(this.target) : "Open a note or canvas to start");
+    this.chipEl?.setText(this.target ? this.plugin.inline.describe(this.target) : "Open a note or canvas to start");
+    this.ta?.setAttr("placeholder", this.chat ? `Reply to ${this.chat.agent.name}…` : "Ask something, or say what to edit…");
+  }
+  /** Obsidian's status bar floats over the bottom right corner: make room for it only when it covers the input. */
+  clearStatusBar() {
+    const bar = this.app.statusBar?.containerEl?.getBoundingClientRect();
+    const root = this.contentEl.getBoundingClientRect();
+    const over = bar?.height && bar.right > root.left && bar.left < root.right ? Math.max(0, root.bottom - bar.top) : 0;
+    this.footEl.style.paddingBottom = `${Math.round(over) + 8}px`;
+  }
+  updateSend() {
+    if (this.sendEl) this.sendEl.disabled = !this.ta.value.trim();
+  }
+  updateLatest() {
+    const l = this.listEl;
+    this.latestEl.toggleClass("is-visible", this.page !== "list" && l.scrollHeight - l.scrollTop - l.clientHeight > 80);
+  }
+  /** Header buttons for the page that is open: a chat's own actions, or those of the file's prompts. */
+  drawTools(chat, path2, entries) {
+    this.toolsEl.empty();
+    const button = (icon, label, fn) => {
+      const b = this.toolsEl.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+      (0, import_obsidian8.setIcon)(b, icon);
+      b.addEventListener("click", fn);
+    };
+    if (!path2) return;
+    if (chat) {
+      const threads = this.plugin.threads;
+      const canvas = this.app.vault.getAbstractFileByPath(chat.canvas);
+      if (chat.pending) button("send", "Send the unsent text", () => void threads.sendToConversation(chat));
+      else if (chat.status === "error" && !chat.messages[chat.messages.length - 1]?.text.startsWith("\u23F3")) button("rotate-ccw", "Try again", () => void threads.sendToConversation(chat));
+      if (canvas instanceof import_obsidian8.TFile && chat.node) button("locate", "Show on the canvas", () => void focusNode(this.app, canvas, chat.node));
+      if (chat.kind === "thread") button("file-text", "Open the thread note", () => void this.app.workspace.getLeaf("tab").openFile(chat.file));
+    }
+    // A chat runs with the access of the canvas it is on, which need not be the open file.
+    button("folder-cog", "What agents can access", () => new AccessSettingsModal(this.app, this.plugin, chat?.canvas || path2).open());
+    if (this.page !== "prompts" || !entries.length) return;
+    button("message-square-plus", "Start prompts afresh (the agent forgets earlier ones)", () => void this.plugin.inline.newConversation(path2));
+    button("trash-2", "Clear this file's prompts", () => {
+      const m = new import_obsidian8.Modal(this.app);
+      m.titleEl.setText("Clear this file's prompt history?");
+      m.contentEl.createEl("p", { text: "The prompts and replies are deleted. Your note or canvas, card chats and threads are not changed." });
+      new import_obsidian8.Setting(m.contentEl).addButton((b) => b.setButtonText("Cancel").onClick(() => m.close())).addButton((b) => b.setButtonText("Clear history").setWarning().onClick(() => {
+        m.close();
+        void this.plugin.inline.clear(path2);
+      }));
+      m.open();
+    });
+  }
+  /** What the user wrote, as a bubble. Long ones are folded; `key` remembers which were opened. */
+  bubble(parent, text, key) {
+    const el = parent.createDiv({ cls: "ac-prompt-text", text });
+    if (text.length <= 360 && text.split("\n").length <= 7) return;
+    this.opened ?? (this.opened = /* @__PURE__ */ new Set());
+    const b = parent.createEl("button", { cls: "ac-prompt-more" });
+    const draw = () => {
+      const open = this.opened.has(key);
+      el.toggleClass("is-folded", !open);
+      b.setText(open ? "Show less" : "Show more");
+      b.setAttr("aria-expanded", String(open));
+    };
+    b.addEventListener("click", () => {
+      if (!this.opened.delete(key)) this.opened.add(key);
+      draw();
+      this.updateLatest();
+    });
+    draw();
   }
   show(page) {
     this.page = page;
@@ -3683,6 +4186,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     void this.render();
     if (draft !== void 0) this.ta.value = draft;
     this.ta.fit();
+    this.updateSend();
     this.ta.focus();
   }
   async submit() {
@@ -3694,6 +4198,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
         if (!await this.plugin.threads.sendToConversation(this.chat, text)) return;
         if (this.ta.value.trim() === text) this.ta.value = "";
         this.ta.fit();
+        this.updateSend();
       } catch (e) {
         console.error("[agent-canvas] could not send", e);
         new import_obsidian8.Notice(`Could not send: ${e.message}`);
@@ -3709,6 +4214,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     const target = this.target;
     this.ta.value = "";
     this.ta.fit();
+    this.updateSend();
     await this.plugin.inline.run(target, text, this.select?.value ?? this.plugin.inline.agentId());
     // The text moved: point the next prompt at where the cursor is now.
     if (this.target === target) await this.retarget();
@@ -3744,16 +4250,19 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     this.shown = shown;
     this.backEl.toggle(this.page !== "list" && chats.length > 0);
     this.titleEl2.setText(chat?.title ?? (path2 ? path2.split("/").pop().replace(/\.(md|canvas)$/, "") : "Agent chats"));
-    this.titleEl2.setAttr("aria-label", chat?.title ?? path2);
+    this.titleEl2.setAttr("aria-label", chat ? `${chat.title}\n${chat.agent.name} \xB7 ${chat.kind === "thread" ? "Thread" : "Card chat"}` : path2);
+    this.drawTools(chat, path2, entries);
     this.rowEl.empty();
-    if (chat) {
-      this.select = null;
-      const who = this.rowEl.createSpan({ cls: "ac-prompt-who" });
-      renderIcon(who.createSpan({ cls: "ac-logo" }), chat.agent.icon);
-      who.createSpan({ text: chat.agent.name });
-    } else this.select = agentSelect(this.rowEl, this.plugin);
-    this.rowEl.createSpan({ cls: "ac-prompt-hint", text: "Ctrl+Enter" });
-    this.rowEl.createEl("button", { cls: "mod-cta", text: chat ? "Send" : "Run" }).addEventListener("click", () => void this.submit());
+    this.boxEl.toggleClass("is-chat", !!chat);
+    this.select = chat ? null : agentSelect(this.rowEl, this.plugin);
+    this.chipEl = chat ? null : this.rowEl.createDiv({ cls: "ac-prompt-target" });
+    this.updateChip();
+    const running = chat?.status === "agent-working";
+    const go = this.rowEl.createEl("button", { cls: "ac-prompt-send", attr: { "aria-label": running ? `Stop ${chat.agent.name}` : `${chat ? "Send" : "Run"} (${SEND_KEY_LONG})` } });
+    (0, import_obsidian8.setIcon)(go, running ? "square" : "arrow-up");
+    go.addEventListener("click", () => running ? threads.running.get(chat.key)?.handle.cancel() : void this.submit());
+    this.sendEl = running ? null : go;
+    this.updateSend();
     // Keep the reading position when the same page is redrawn, unless the user was at the end.
     const at = `${path2}|${this.page}`;
     const l = this.listEl;
@@ -3762,6 +4271,7 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     this.drawn = at;
     this.toEnd = () => {
       if (seq === this.renders) l.scrollTop = this.page === "list" && !same ? 0 : keep ?? (this.page === "list" ? l.scrollTop : l.scrollHeight);
+      this.updateLatest();
     };
     l.empty();
     if (this.page === "list") this.list(chats, entries);
@@ -3771,12 +4281,14 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     this.toEnd();
   }
   list(chats, entries) {
-    const row = (icon, title, sub, status, page) => {
+    const today = stamp().slice(0, 10);
+    const short = (when) => !when ? "" : when.startsWith(today) ? when.slice(11) : when.slice(5, 10);
+    const row = (icon, title, sub, status, page, note) => {
       const r = this.listEl.createDiv({ cls: `ac-panel-item ac-status-${status}`, attr: { role: "button", tabindex: "0" } });
       renderIcon(r.createSpan({ cls: "ac-logo" }), icon);
-      const body = r.createDiv({ cls: "ac-panel-item-body" });
-      body.createDiv({ cls: "ac-panel-item-title", text: title });
-      body.createDiv({ cls: "ac-panel-item-sub", text: sub.filter(Boolean).join(" \xB7 ") });
+      r.createDiv({ cls: "ac-panel-item-title", text: title });
+      if (note) r.createDiv({ cls: "ac-prompt-when", text: note });
+      r.setAttr("aria-label", [title, sub.filter(Boolean).join(" \xB7 ")].filter(Boolean).join("\n"));
       r.addEventListener("click", () => this.show(page));
       r.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
@@ -3785,39 +4297,39 @@ var PromptPanel = class extends import_obsidian8.ItemView {
       });
     };
     const last = entries[entries.length - 1];
-    if (last) row("sparkles", "Prompts and edits", [`${entries.length} prompt${entries.length > 1 ? "s" : ""}`, last.when], entries.some((e) => e.status === "working") ? "agent-working" : "", "prompts");
+    if (last) row("sparkles", "Prompts and edits", [`${entries.length} prompt${entries.length > 1 ? "s" : ""}`, last.when], entries.some((e) => e.status === "working") ? "agent-working" : "", "prompts", short(last.when));
     const here = this.shownPath;
-    for (const c of chats) row(c.agent.icon, c.title, [c.agent.name, c.kind === "thread" ? "Thread" : "Card", c.canvas !== here ? c.canvas.split("/").pop().replace(/\.canvas$/, "") : "", c.when, CHAT_STATUS[c.status]], c.status, c.key);
+    for (const c of chats) row(c.agent.icon, c.title, [c.agent.name, c.kind === "thread" ? "Thread" : "Card", c.canvas !== here ? c.canvas.split("/").pop().replace(/\.canvas$/, "") : "", c.when, CHAT_STATUS[c.status]], c.status, c.key, CHAT_STATUS[c.status] || short(c.when));
   }
   conversation(c, seq) {
     const threads = this.plugin.threads;
-    const bar = this.listEl.createDiv({ cls: "ac-prompt-actions" });
-    const act = (icon, label, fn) => {
-      const b = bar.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
-      (0, import_obsidian8.setIcon)(b, icon);
-      b.addEventListener("click", fn);
-    };
-    const canvas = this.app.vault.getAbstractFileByPath(c.canvas);
-    if (canvas instanceof import_obsidian8.TFile && c.node) act("locate", "Show on the canvas", () => void focusNode(this.app, canvas, c.node));
-    if (c.kind === "thread") act("file-text", "Open the thread note", () => void this.app.workspace.getLeaf("tab").openFile(c.file));
-    if (c.status === "agent-working") act("square", "Stop", () => threads.running.get(c.key)?.handle.cancel());
-    else if (c.pending) act("send", "Send the unsent text", () => void threads.sendToConversation(c));
-    else if (c.status === "error" && !c.messages[c.messages.length - 1]?.text.startsWith("\u23F3")) act("rotate-ccw", "Try again", () => void threads.sendToConversation(c));
+    let index = 0;
     const message = (m, note) => {
+      const key = `${c.key}|${index++}`;
       const working = m.role === "agent" && m.text.startsWith("\u23F3");
       const failed = m.role === "agent" && m.text.startsWith("\u26A0\uFE0F");
-      const box = this.listEl.createDiv({ cls: `ac-prompt-entry${working && c.status === "agent-working" ? " is-working" : ""}${failed ? " is-error" : ""}` });
+      const box = this.listEl.createDiv({ cls: `ac-prompt-entry${working && c.status === "agent-working" ? " is-working" : ""}${failed ? " is-error" : ""}${m.role === "you" ? " is-you" : ""}` });
       if (m.role === "you") {
-        box.createDiv({ cls: "ac-prompt-text", text: m.text });
-        const sub = [m.when, note].filter(Boolean).join(" \xB7 ");
-        if (sub) box.createDiv({ cls: "ac-prompt-meta", text: sub });
+        this.bubble(box, m.text, key);
+        if (m.when) box.firstElementChild.setAttr("aria-label", m.when);
+        if (note) box.createDiv({ cls: "ac-prompt-meta", text: note });
         return;
       }
       const agent = threads.agent(m.agent);
-      const meta = box.createDiv({ cls: "ac-prompt-meta" });
-      renderIcon(meta.createSpan({ cls: "ac-logo" }), agent.icon);
-      meta.createSpan({ text: [agent.name, m.when, working ? c.status === "agent-working" ? "Working\u2026" : "Interrupted" : ""].filter(Boolean).join(" \xB7 ") });
-      if (working) return;
+      if (working) {
+        const live = c.status === "agent-working";
+        renderIcon(box.createSpan({ cls: "ac-logo", attr: { "aria-label": live ? `${agent.name} is working` : "" } }), agent.icon);
+        if (!live) box.createDiv({ cls: "ac-prompt-meta", text: "Interrupted" });
+        return;
+      }
+      // One agent answers in a chat, so name it only where another one did.
+      if (agent.id !== c.agent.id) box.createDiv({ cls: "ac-prompt-meta", text: agent.name });
+      const copy = box.createEl("button", { cls: "clickable-icon ac-prompt-copy", attr: { "aria-label": "Copy reply" } });
+      (0, import_obsidian8.setIcon)(copy, "copy");
+      copy.addEventListener("click", () => {
+        void navigator.clipboard.writeText(m.text);
+        new import_obsidian8.Notice("Copied");
+      });
       const body = box.createDiv({ cls: "ac-prompt-reply" });
       void import_obsidian8.MarkdownRenderer.render(this.app, m.text, body, c.kind === "thread" ? c.file.path : c.canvas, this).then(() => {
         if (seq === this.renders) this.toEnd();
@@ -3831,11 +4343,11 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     const inline = this.plugin.inline;
     const agent = this.plugin.settings.agents.find((a) => a.id === e.agent);
     const box = this.listEl.createDiv({ cls: `ac-prompt-entry is-${e.status}` });
-    box.createDiv({ cls: "ac-prompt-text", text: e.prompt });
-    const meta = box.createDiv({ cls: "ac-prompt-meta" });
-    renderIcon(meta.createSpan({ cls: "ac-logo" }), agent?.icon);
+    this.bubble(box.createDiv({ cls: "ac-prompt-said" }), e.prompt, e.id);
     const state = e.undone ? "Undone" : STATUS_TEXT[e.status];
-    meta.createSpan({ text: [agent?.name ?? e.agent, e.target, e.when, state].filter(Boolean).join(" \xB7 ") });
+    const meta = box.createDiv({ cls: "ac-prompt-meta is-target", text: [state, e.target].filter(Boolean).join(" \xB7 ") });
+    meta.setAttr("aria-label", [agent?.name ?? e.agent, e.when, e.target].filter(Boolean).join("\n"));
+    if (e.status === "working") renderIcon(box.createSpan({ cls: "ac-logo" }), agent?.icon);
     if (e.problem) box.createDiv({ cls: "ac-prompt-problem", text: e.problem });
     if (e.reply) {
       const body = box.createDiv({ cls: "ac-prompt-reply" });
@@ -3863,8 +4375,195 @@ var PromptPanel = class extends import_obsidian8.ItemView {
     act("rotate-ccw", "Use this prompt again", () => {
       this.ta.value = e.prompt;
       this.ta.fit();
+      this.updateSend();
       this.ta.focus();
     });
+  }
+};
+
+// src/exportImage.ts
+/** Most pixels per canvas unit: 4 is sharp when printed or zoomed into. */
+var EXPORT_SCALE = 4;
+/** Chromium can't encode larger canvases reliably. */
+var EXPORT_MAX_SIDE = 16e3;
+var EXPORT_MAX_AREA = 1e8;
+var EXPORT_PADDING = 24;
+/** Saves the selected cards as a PNG: zooms in, photographs the canvas in tiles and joins them. */
+var ImageExporter = class {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.busy = false;
+    this.lastDir = "";
+  }
+  addMenuItem(menu, canvas) {
+    if (!canvas?.selection?.size) return;
+    menu.addItem((i) => i.setSection("action").setTitle(canvas.selection.size > 1 ? "Export selection as image" : "Export as image").setIcon("image-down").onClick(() => void this.run(canvas)));
+  }
+  /** The selection, with the cards inside selected groups and the arrows between chosen cards. */
+  pick(canvas) {
+    const nodes = /* @__PURE__ */ new Set(), edges = /* @__PURE__ */ new Set();
+    for (const s of canvas.selection) (s.from && s.to ? edges : nodes).add(s);
+    for (const g of [...nodes]) {
+      if (g.getData().type !== "group") continue;
+      const b = g.getBBox();
+      for (const n of canvas.nodes.values()) {
+        const c = n.getBBox();
+        if (c.minX >= b.minX && c.minY >= b.minY && c.maxX <= b.maxX && c.maxY <= b.maxY) nodes.add(n);
+      }
+    }
+    for (const e of canvas.edges.values()) if (nodes.has(e.from.node) && nodes.has(e.to.node)) edges.add(e);
+    return { nodes, edges };
+  }
+  async run(canvas) {
+    if (this.busy) return void new import_obsidian7.Notice("An image is already being exported.");
+    if (!canvas.selection.size) return void new import_obsidian7.Notice("Select the cards to export first.");
+    const win = canvas.wrapperEl.win;
+    const remote = (win.electron ?? window.electron)?.remote;
+    if (!remote) return void new import_obsidian7.Notice("Exporting images needs the Obsidian desktop app.");
+    this.busy = true;
+    try {
+      const path = require("path");
+      const picked = this.pick(canvas);
+      const res = await remote.dialog.showSaveDialog({
+        title: "Export as image",
+        defaultPath: path.join(this.lastDir, `${canvas.view.file?.basename ?? "Canvas"}.png`),
+        filters: [{ name: "PNG image", extensions: ["png"] }],
+        properties: ["showOverwriteConfirmation"]
+      });
+      if (res.canceled || !res.filePath) return;
+      let file = res.filePath;
+      if (path.extname(file).toLowerCase() !== ".png") {
+        // The dialog only asked about replacing the name as typed.
+        const base = file;
+        file = `${base}.png`;
+        for (let i = 1; require("fs").existsSync(file); i++) file = `${base} ${i}.png`;
+      }
+      const image = await this.render(canvas, picked, remote);
+      if (!image) return void new import_obsidian7.Notice("Export cancelled.");
+      await require("fs").promises.writeFile(file, image.data);
+      this.lastDir = path.dirname(file);
+      const notice = new import_obsidian7.Notice(`Saved ${path.basename(file)} (${image.width} × ${image.height} px). Click to show it in its folder.`, 1e4);
+      (notice.messageEl ?? notice.noticeEl)?.addEventListener("click", () => remote.shell.showItemInFolder(file));
+    } catch (e) {
+      console.error("[agent-canvas] export", e);
+      new import_obsidian7.Notice(`Could not export the image: ${e.message ?? e}`, 1e4);
+    } finally {
+      this.busy = false;
+    }
+  }
+  async render(canvas, { nodes, edges }, remote) {
+    const wrap = canvas.wrapperEl, win = wrap.win, body = wrap.ownerDocument.body;
+    const contents = remote.getCurrentWebContents();
+    const dpr = win.devicePixelRatio, pageZoom = contents.getZoomFactor(), screenScale = dpr / pageZoom;
+    const nextFrame = () => new Promise((r) => win.requestAnimationFrame(() => r()));
+    const wait = (ms) => new Promise((r) => win.setTimeout(r, ms));
+    const before = { x: canvas.tx, y: canvas.ty, zoom: canvas.tZoom, selection: [...canvas.selection] };
+    const size = { w: wrap.clientWidth, h: wrap.clientHeight };
+    let cancelled = false;
+    const hidden = [];
+    const hide = (el) => el && (el.classList.add("ac-export-hidden"), hidden.push(el));
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") cancelled = true;
+    };
+    const look = (x, y, scale) => {
+      canvas.x = canvas.tx = x;
+      canvas.y = canvas.ty = y;
+      canvas.zoom = canvas.tZoom = Math.log2(scale);
+      canvas.zoomCenter = null;
+      canvas.markViewportChanged();
+    };
+    const progress = canvas.view.headerEl?.createDiv({ cls: "ac-export-progress", text: "Exporting image… Esc to cancel" });
+    win.addEventListener("keydown", onKey, true);
+    try {
+      canvas.deselectAll();
+      wrap.classList.add("is-screenshotting", "ac-exporting");
+      body.classList.add("is-screenshotting", "ac-exporting-body");
+      // Obsidian's own flag: it puts every card on the page and lifts the zoom limit.
+      canvas.screenshotting = true;
+      const corner = [...nodes, ...edges].map((n) => n.getBBox());
+      const rough = {
+        minX: Math.min(...corner.map((b) => b.minX)),
+        minY: Math.min(...corner.map((b) => b.minY)),
+        maxX: Math.max(...corner.map((b) => b.maxX)),
+        maxY: Math.max(...corner.map((b) => b.maxY))
+      };
+      const scaleFor = (w, h) => Math.min(EXPORT_SCALE, EXPORT_MAX_SIDE / w, EXPORT_MAX_SIDE / h, Math.sqrt(EXPORT_MAX_AREA / (w * h)));
+      let scale = scaleFor(rough.maxX - rough.minX + 2 * EXPORT_PADDING, rough.maxY - rough.minY + 2 * EXPORT_PADDING);
+      look((rough.minX + rough.maxX) / 2, (rough.minY + rough.maxY) / 2, scale / dpr);
+      await nextFrame();
+      await nextFrame();
+      await wait(400);
+      const edgeEls = (e) => [e.lineGroupEl, e.lineEndGroupEl, e.labelElement?.wrapperEl];
+      for (const n of canvas.nodes.values()) if (!nodes.has(n)) hide(n.nodeEl), hide(n.labelEl);
+      for (const e of canvas.edges.values()) if (!edges.has(e)) edgeEls(e).forEach(hide);
+      // Pictures in cards that were off screen are only loading now.
+      const images = [...nodes].flatMap((n) => [...n.nodeEl.querySelectorAll("img")]).filter((i) => !i.complete);
+      await Promise.race([Promise.all(images.map((i) => i.decode().catch(() => {}))), wait(8e3)]);
+      await wrap.ownerDocument.fonts.ready;
+      // Group names, arrow bends and arrow labels stick out of the cards: measure what is really drawn.
+      const area = wrap.getBoundingClientRect();
+      const cx = area.left + area.width / 2, cy = area.top + area.height / 2;
+      const box = { ...rough };
+      for (const el of [...[...nodes].flatMap((n) => [n.nodeEl, n.labelEl]), ...[...edges].flatMap(edgeEls)]) {
+        const r = el?.isConnected ? el.getBoundingClientRect() : null;
+        if (!r || !r.width && !r.height) continue;
+        box.minX = Math.min(box.minX, canvas.x + (r.left - cx) / canvas.scale);
+        box.maxX = Math.max(box.maxX, canvas.x + (r.right - cx) / canvas.scale);
+        box.minY = Math.min(box.minY, canvas.y + (r.top - cy) / canvas.scale);
+        box.maxY = Math.max(box.maxY, canvas.y + (r.bottom - cy) / canvas.scale);
+      }
+      const w = box.maxX - box.minX + 2 * EXPORT_PADDING, h = box.maxY - box.minY + 2 * EXPORT_PADDING;
+      scale = scaleFor(w, h);
+      const width = Math.ceil(w * scale), height = Math.ceil(h * scale);
+      // Whole screen pixels per tile, whatever the display scaling, so that tiles join without seams.
+      let unit = 1;
+      while (unit < 20 && Math.abs(unit * screenScale - Math.round(unit * screenScale)) > 1e-3) unit++;
+      const clip = {
+        x: Math.ceil((area.left * pageZoom + 1) / unit) * unit,
+        y: Math.ceil((area.top * pageZoom + 1) / unit) * unit
+      };
+      clip.width = Math.floor((area.right * pageZoom - 1 - clip.x) / unit) * unit;
+      clip.height = Math.floor((area.bottom * pageZoom - 1 - clip.y) / unit) * unit;
+      if (clip.width < 40 || clip.height < 40) throw new Error("the canvas pane is too small");
+      const tile = { w: Math.round(clip.width * screenScale), h: Math.round(clip.height * screenScale) };
+      const offset = { x: cx * dpr - clip.x * screenScale, y: cy * dpr - clip.y * screenScale };
+      const out = wrap.ownerDocument.createElement("canvas");
+      out.width = width;
+      out.height = height;
+      const ctx = out.getContext("2d");
+      if (!ctx) throw new Error("not enough memory for an image this large");
+      const cols = Math.ceil(width / tile.w), rows = Math.ceil(height / tile.h);
+      for (let i = 0; i < cols * rows; i++) {
+        const left = i % cols * tile.w, top = Math.floor(i / cols) * tile.h;
+        progress?.setText(`Exporting image… ${Math.round(i / (cols * rows) * 100)}% · Esc to cancel`);
+        look(box.minX - EXPORT_PADDING + (left + offset.x) / scale, box.minY - EXPORT_PADDING + (top + offset.y) / scale, scale / dpr);
+        await nextFrame();
+        await nextFrame();
+        await wait(i ? 60 : 500);
+        if (cancelled) return null;
+        if (!wrap.isShown() || wrap.clientWidth !== size.w || wrap.clientHeight !== size.h) throw new Error("the canvas was closed or resized during the export");
+        const shot = await contents.capturePage(clip);
+        const bitmap = await win.createImageBitmap(new Blob([shot.toPNG()], { type: "image/png" }));
+        ctx.drawImage(bitmap, left, top);
+        bitmap.close();
+      }
+      progress?.setText("Saving image…");
+      const blob = await new Promise((r) => out.toBlob(r, "image/png"));
+      out.width = out.height = 0;
+      if (!blob) throw new Error("not enough memory for an image this large");
+      return { data: new Uint8Array(await blob.arrayBuffer()), width, height };
+    } finally {
+      win.removeEventListener("keydown", onKey, true);
+      progress?.remove();
+      hidden.forEach((el) => el.classList.remove("ac-export-hidden"));
+      wrap.classList.remove("is-screenshotting", "ac-exporting");
+      body.classList.remove("is-screenshotting", "ac-exporting-body");
+      canvas.screenshotting = false;
+      look(before.x, before.y, 2 ** before.zoom);
+      for (const s of before.selection) if (canvas.nodes.get(s.id) === s || canvas.edges.get(s.id) === s) canvas.select(s);
+    }
   }
 };
 
@@ -3890,6 +4589,8 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     await this.loadSettings();
     this.threads = new ThreadController(this);
     this.decorator = new Decorator(this);
+    this.shapes = new Shapes(this);
+    this.exporter = new ImageExporter(this);
     this.server = new McpServer(this);
     this.inline = new InlineController(this);
     await this.inline.load();
@@ -3919,6 +4620,8 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
       if (!(f instanceof import_obsidian7.TFolder) || f.isRoot()) return;
       menu.addItem((i) => i.setTitle("Agent access for this folder").setIcon("folder-cog").onClick(() => new AccessSettingsModal(this.app, this, f.path, "folder").open()));
     }));
+    this.registerEvent(this.app.workspace.on("canvas:node-menu", (menu, node) => this.exporter.addMenuItem(menu, node.canvas)));
+    this.registerEvent(this.app.workspace.on("canvas:selection-menu", (menu, canvas) => this.exporter.addMenuItem(menu, canvas)));
     this.registerEvent(this.app.workspace.on("file-open", () => this.updateSendAction()));
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
       this.updateSendAction();
@@ -3950,10 +4653,25 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
   }
   async onunload() {
     for (const r of this.threads.running.values()) r.handle.cancel();
+    this.shapes.uninstall();
+    this.app.workspace.iterateAllLeaves(({ view }) => {
+      for (const map of [this.sendActions, this.eyeActions, this.gearActions]) map.get(view)?.remove();
+    });
     this.inline.stopAll();
     await this.server?.stop();
   }
   registerCommands() {
+    this.addCommand({
+      id: "export-selection-image",
+      name: "Export selected cards as image",
+      checkCallback: (checking) => {
+        const view = this.app.workspace.getActiveViewOfType(import_obsidian7.ItemView);
+        const canvas = view?.getViewType() === "canvas" ? view.canvas : null;
+        if (!canvas?.selection?.size) return false;
+        if (!checking) void this.exporter.run(canvas);
+        return true;
+      }
+    });
     this.addCommand({
       id: "prompt-here",
       name: "Prompt an agent here (selection, cursor or canvas card)",
@@ -4256,6 +4974,7 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     const mode = this.settings.hideThreads;
     for (const leaf of this.app.workspace.getLeavesOfType("canvas")) {
       const view = leaf.view;
+      if (view.canvas) this.shapes.drawAll(view.canvas);
       if (typeof view.addAction !== "function") continue;
       let el = this.eyeActions.get(view);
       if (!el || !el.isConnected) {

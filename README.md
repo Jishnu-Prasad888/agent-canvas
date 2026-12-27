@@ -9,6 +9,8 @@ Talk to coding agents such as Claude Code on the Obsidian Canvas. You write a ca
 - **Chat in a card.** Start a card with `comm:` and connect it to other cards or notes to give the agent context.
 - **Plans, notes and decisions.** Agents draw plans as linked steps and save decisions as notes in your vault.
 - **Diagrams.** Agents draw systems and data flows from real, editable cards.
+- **Shapes and styles.** Give cards different shapes, colours, fills and hand-drawn lines.
+- **Image export.** Save selected cards as a sharp PNG.
 - **Edits in place.** Select text or a card, press a shortcut and say what to change.
 - **Access per canvas or folder.** Choose where an agent runs and whether it may edit files.
 
@@ -73,6 +75,22 @@ Start a card with one of these words and it gets a badge and a colour:
 | `todo:`, `note:` | None |
 
 Edges get colours from labels such as `then`, `depends on`, `blocks` and `implements`. Run **Insert colour legend into this canvas** to see them all, or **Apply semantic colours to this canvas** to colour existing cards.
+
+## Shapes and styles
+
+Text cards can be rectangles, pills, ellipses, diamonds, hexagons, cylinders or notes. Click the shapes icon in the bottom toolbar to add one. To change existing cards, select them and click the shapes icon in the menu above them.
+
+![A flowchart of different shapes, with the style panel open for a selected diamond](docs/images/shapes.png)
+
+You can set the stroke and background colour, fill pattern, stroke width and stroke style, and switch to hand-drawn lines. Agents can use the same shapes and styles in their diagrams.
+
+Styles are saved as extra fields in the `.canvas` file. Without this plugin, the cards look like normal cards.
+
+## Export as an image
+
+Select one or more cards, right-click and choose **Export as image** (or **Export selection as image**), then pick where to save the PNG. The image has only the selected cards and the arrows between them. Selecting a group includes the cards inside it.
+
+Images are saved at 4× size, or less for very large selections, in your current theme. Obsidian zooms around the canvas while it exports. Press Esc to cancel.
 
 ## What agents can access
 
