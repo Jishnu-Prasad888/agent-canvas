@@ -4384,11 +4384,64 @@ var PromptPanel = class extends import_obsidian8.ItemView {
 // src/exportImage.ts
 /** Most pixels per canvas unit: 4 is sharp when printed or zoomed into. */
 var EXPORT_SCALE = 4;
-/** Chromium can't encode larger canvases reliably. */
-var EXPORT_MAX_SIDE = 16e3;
-var EXPORT_MAX_AREA = 1e8;
+/** Many image viewers refuse to open anything larger. */
+var EXPORT_MAX_SIDE = 16384;
+var EXPORT_MAX_AREA = 17e7;
 var EXPORT_PADDING = 24;
-/** Saves the selected cards as a PNG: zooms in, photographs the canvas in tiles and joins them. */
+/** Longest side of a PDF page in inches: Acrobat's limit is 200. */
+var EXPORT_MAX_PAGE = 199;
+/** Writes a PNG strip by strip, much smaller than the browser's own encoder and without its size limits. */
+var PngWriter = class {
+  constructor(width, height) {
+    this.width = width;
+    this.height = height;
+    this.above = Buffer.alloc(width * 3);
+    this.parts = [];
+    this.deflate = require("zlib").createDeflate({ level: 9, memLevel: 9 });
+    this.deflate.on("data", (d) => this.parts.push(d));
+    this.done = new Promise((resolve, reject) => this.deflate.on("end", resolve).on("error", reject));
+    // Without a listener of its own, a failure during write() would count as unhandled.
+    this.done.catch(() => {});
+  }
+  /** Adds rows of RGB pixels, each stored as its difference from the row above. */
+  async write(rgb) {
+    const stride = this.width * 3, rows = rgb.length / stride;
+    const out = Buffer.allocUnsafe(rgb.length + rows);
+    for (let y = 0, i = 0, o = 0; y < rows; y++) {
+      out[o++] = 2;
+      const above = y ? rgb : this.above;
+      for (let x = 0, a = y ? i - stride : 0; x < stride; x++) out[o++] = rgb[i++] - above[a++];
+    }
+    this.above = Buffer.from(rgb.subarray(rgb.length - stride));
+    await new Promise((resolve, reject) => this.deflate.write(out, (e) => e ? reject(e) : resolve()));
+  }
+  async finish() {
+    this.deflate.end();
+    await this.done;
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(this.width, 0);
+    header.writeUInt32BE(this.height, 4);
+    header.set([8, 2, 0, 0, 0], 8);
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), this.chunk("IHDR", header), this.chunk("IDAT", Buffer.concat(this.parts)), this.chunk("IEND", Buffer.alloc(0))]);
+  }
+  chunk(type, data) {
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    let crc = -1;
+    for (const byte of body) {
+      crc ^= byte;
+      for (let k = 0; k < 8; k++) crc = crc >>> 1 ^ (crc & 1 ? 3988292384 : 0);
+    }
+    const size = Buffer.alloc(4), check = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    check.writeUInt32BE(~crc >>> 0);
+    return Buffer.concat([size, body, check]);
+  }
+};
+/**
+ * Saves the selected cards as a PNG or a PDF.
+ * PNG: zooms in, photographs the canvas in tiles and joins them.
+ * PDF: prints a copy of the canvas, so that text and lines stay sharp at any zoom.
+ */
 var ImageExporter = class {
   constructor(plugin) {
     this.plugin = plugin;
@@ -4398,6 +4451,7 @@ var ImageExporter = class {
   addMenuItem(menu, canvas) {
     if (!canvas?.selection?.size) return;
     menu.addItem((i) => i.setSection("action").setTitle(canvas.selection.size > 1 ? "Export selection as image" : "Export as image").setIcon("image-down").onClick(() => void this.run(canvas)));
+    menu.addItem((i) => i.setSection("action").setTitle(canvas.selection.size > 1 ? "Export selection as PDF" : "Export as PDF").setIcon("file-down").onClick(() => void this.run(canvas, "pdf")));
   }
   /** The selection, with the cards inside selected groups and the arrows between chosen cards. */
   pick(canvas) {
@@ -4414,7 +4468,7 @@ var ImageExporter = class {
     for (const e of canvas.edges.values()) if (nodes.has(e.from.node) && nodes.has(e.to.node)) edges.add(e);
     return { nodes, edges };
   }
-  async run(canvas) {
+  async run(canvas, format = "png") {
     if (this.busy) return void new import_obsidian7.Notice("An image is already being exported.");
     if (!canvas.selection.size) return void new import_obsidian7.Notice("Select the cards to export first.");
     const win = canvas.wrapperEl.win;
@@ -4425,33 +4479,33 @@ var ImageExporter = class {
       const path = require("path");
       const picked = this.pick(canvas);
       const res = await remote.dialog.showSaveDialog({
-        title: "Export as image",
-        defaultPath: path.join(this.lastDir, `${canvas.view.file?.basename ?? "Canvas"}.png`),
-        filters: [{ name: "PNG image", extensions: ["png"] }],
+        title: format === "pdf" ? "Export as PDF" : "Export as image",
+        defaultPath: path.join(this.lastDir, `${canvas.view.file?.basename ?? "Canvas"}.${format}`),
+        filters: [format === "pdf" ? { name: "PDF document", extensions: ["pdf"] } : { name: "PNG image", extensions: ["png"] }],
         properties: ["showOverwriteConfirmation"]
       });
       if (res.canceled || !res.filePath) return;
       let file = res.filePath;
-      if (path.extname(file).toLowerCase() !== ".png") {
+      if (path.extname(file).toLowerCase() !== `.${format}`) {
         // The dialog only asked about replacing the name as typed.
         const base = file;
-        file = `${base}.png`;
-        for (let i = 1; require("fs").existsSync(file); i++) file = `${base} ${i}.png`;
+        file = `${base}.${format}`;
+        for (let i = 1; require("fs").existsSync(file); i++) file = `${base} ${i}.${format}`;
       }
-      const image = await this.render(canvas, picked, remote);
+      const image = await this.render(canvas, picked, remote, format);
       if (!image) return void new import_obsidian7.Notice("Export cancelled.");
       await require("fs").promises.writeFile(file, image.data);
       this.lastDir = path.dirname(file);
-      const notice = new import_obsidian7.Notice(`Saved ${path.basename(file)} (${image.width} × ${image.height} px). Click to show it in its folder.`, 1e4);
+      const notice = new import_obsidian7.Notice(`Saved ${path.basename(file)}${image.width ? ` (${image.width} × ${image.height} px)` : ""}. Click to show it in its folder.`, 1e4);
       (notice.messageEl ?? notice.noticeEl)?.addEventListener("click", () => remote.shell.showItemInFolder(file));
     } catch (e) {
       console.error("[agent-canvas] export", e);
-      new import_obsidian7.Notice(`Could not export the image: ${e.message ?? e}`, 1e4);
+      new import_obsidian7.Notice(`Could not export the ${format === "pdf" ? "PDF" : "image"}: ${e.message ?? e}`, 1e4);
     } finally {
       this.busy = false;
     }
   }
-  async render(canvas, { nodes, edges }, remote) {
+  async render(canvas, { nodes, edges }, remote, format) {
     const wrap = canvas.wrapperEl, win = wrap.win, body = wrap.ownerDocument.body;
     const contents = remote.getCurrentWebContents();
     const dpr = win.devicePixelRatio, pageZoom = contents.getZoomFactor(), screenScale = dpr / pageZoom;
@@ -4474,7 +4528,7 @@ var ImageExporter = class {
       canvas.zoomCenter = null;
       canvas.markViewportChanged();
     };
-    const progress = canvas.view.headerEl?.createDiv({ cls: "ac-export-progress", text: "Exporting image… Esc to cancel" });
+    const progress = canvas.view.headerEl?.createDiv({ cls: "ac-export-progress", text: `Exporting ${format === "pdf" ? "PDF" : "image"}… Esc to cancel` });
     win.addEventListener("keydown", onKey, true);
     try {
       canvas.deselectAll();
@@ -4515,6 +4569,14 @@ var ImageExporter = class {
         box.maxY = Math.max(box.maxY, canvas.y + (r.bottom - cy) / canvas.scale);
       }
       const w = box.maxX - box.minX + 2 * EXPORT_PADDING, h = box.maxY - box.minY + 2 * EXPORT_PADDING;
+      if (format === "pdf") {
+        // At normal size, borders and group names are as thick and large as in the image.
+        look(canvas.x, canvas.y, 1);
+        await nextFrame();
+        await nextFrame();
+        await wait(200);
+        return cancelled ? null : { data: await this.print(canvas, box.minX - EXPORT_PADDING, box.minY - EXPORT_PADDING, w, h, contents) };
+      }
       scale = scaleFor(w, h);
       const width = Math.ceil(w * scale), height = Math.ceil(h * scale);
       // Whole screen pixels per tile, whatever the display scaling, so that tiles join without seams.
@@ -4529,11 +4591,8 @@ var ImageExporter = class {
       if (clip.width < 40 || clip.height < 40) throw new Error("the canvas pane is too small");
       const tile = { w: Math.round(clip.width * screenScale), h: Math.round(clip.height * screenScale) };
       const offset = { x: cx * dpr - clip.x * screenScale, y: cy * dpr - clip.y * screenScale };
-      const out = wrap.ownerDocument.createElement("canvas");
-      out.width = width;
-      out.height = height;
-      const ctx = out.getContext("2d");
-      if (!ctx) throw new Error("not enough memory for an image this large");
+      const png = new PngWriter(width, height);
+      let strip = null;
       const cols = Math.ceil(width / tile.w), rows = Math.ceil(height / tile.h);
       for (let i = 0; i < cols * rows; i++) {
         const left = i % cols * tile.w, top = Math.floor(i / cols) * tile.h;
@@ -4545,15 +4604,22 @@ var ImageExporter = class {
         if (cancelled) return null;
         if (!wrap.isShown() || wrap.clientWidth !== size.w || wrap.clientHeight !== size.h) throw new Error("the canvas was closed or resized during the export");
         const shot = await contents.capturePage(clip);
-        const bitmap = await win.createImageBitmap(new Blob([shot.toPNG()], { type: "image/png" }));
-        ctx.drawImage(bitmap, left, top);
-        bitmap.close();
+        // BGRA, whole screen pixels.
+        const pixels = shot.toBitmap(), got = shot.getSize();
+        if (got.width < tile.w || got.height < tile.h) throw new Error("the screen could not be captured at full resolution");
+        const stripRows = Math.min(tile.h, height - top), tileCols = Math.min(tile.w, width - left);
+        if (!left) strip = Buffer.allocUnsafe(width * stripRows * 3);
+        for (let y = 0; y < stripRows; y++) {
+          for (let x = 0, from = y * got.width * 4, to = (y * width + left) * 3; x < tileCols; x++, from += 4) {
+            strip[to++] = pixels[from + 2];
+            strip[to++] = pixels[from + 1];
+            strip[to++] = pixels[from];
+          }
+        }
+        if (left + tile.w >= width) await png.write(strip);
       }
       progress?.setText("Saving image…");
-      const blob = await new Promise((r) => out.toBlob(r, "image/png"));
-      out.width = out.height = 0;
-      if (!blob) throw new Error("not enough memory for an image this large");
-      return { data: new Uint8Array(await blob.arrayBuffer()), width, height };
+      return { data: await png.finish(), width, height };
     } finally {
       win.removeEventListener("keydown", onKey, true);
       progress?.remove();
@@ -4563,6 +4629,56 @@ var ImageExporter = class {
       canvas.screenshotting = false;
       look(before.x, before.y, 2 ** before.zoom);
       for (const s of before.selection) if (canvas.nodes.get(s.id) === s || canvas.edges.get(s.id) === s) canvas.select(s);
+    }
+  }
+  /** Prints part of the canvas, in canvas units, on a single page of the same size. */
+  async print(canvas, x, y, w, h, contents) {
+    const wrap = canvas.wrapperEl, doc = wrap.ownerDocument;
+    const fit = Math.min(1, EXPORT_MAX_PAGE * 96 / Math.max(w, h));
+    const width = Math.ceil(w * fit), height = Math.ceil(h * fit);
+    const copy = canvas.canvasEl.cloneNode(true);
+    copy.querySelectorAll(".ac-export-hidden").forEach((el) => el.remove());
+    // Copies of drawings (PDF pages, charts) start out blank.
+    const drawn = [...canvas.canvasEl.querySelectorAll("canvas")].filter((c) => !c.closest(".ac-export-hidden"));
+    copy.querySelectorAll("canvas").forEach((c, i) => drawn[i]?.width && drawn[i].height && c.getContext("2d")?.drawImage(drawn[i], 0, 0));
+    // Hatching refers to its clip and pattern by id: without new ids it would find the hidden original's.
+    const ids = new Map([...copy.querySelectorAll("svg [id]")].map((el) => [el.id, el.id = `ac-print-${el.id}`]));
+    for (const el of ids.size ? copy.querySelectorAll("svg, svg *") : []) for (const a of [...el.attributes]) {
+      const value = a.value.replace(/url\((["']?)#([^"')]+)\1\)/g, (all, q, id) => ids.has(id) ? `url(#${ids.get(id)})` : all);
+      const target = /^(xlink:)?href$/.test(a.name) && a.value[0] === "#" && ids.get(a.value.slice(1));
+      if (target) a.value = `#${target}`;
+      else if (value !== a.value) a.value = value;
+    }
+    copy.style.transform = `scale(${fit}) translate(${-x}px, ${-y}px)`;
+    // The same parents as on screen, since themes and snippets style cards through them.
+    let page = wrap.cloneNode(false);
+    page.classList.add("ac-print-page");
+    page.style.cssText += `;width:${width}px;height:${height}px`;
+    // Obsidian switches to another text font when printing: keep the one on screen.
+    page.style.setProperty("--font-text", wrap.win.getComputedStyle(wrap).getPropertyValue("--font-text"), "important");
+    page.append(copy);
+    for (let el = wrap.parentElement; el && !el.classList.contains("workspace"); el = el.parentElement) {
+      const parent = el.cloneNode(false);
+      parent.classList.add("ac-print-parent");
+      parent.append(page);
+      page = parent;
+    }
+    const root = doc.body.createDiv({ cls: "ac-print" });
+    root.append(page);
+    const style = doc.head.createEl("style", { text: `@page { size: ${width}px ${height}px; margin: 0; }` });
+    doc.body.classList.add("ac-printing");
+    try {
+      return await contents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        pageSize: { width: width / 96, height: height / 96 },
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+        pageRanges: "1"
+      });
+    } finally {
+      doc.body.classList.remove("ac-printing");
+      style.remove();
+      root.remove();
     }
   }
 };
@@ -4661,14 +4777,14 @@ var AgentCanvasPlugin = class extends import_obsidian7.Plugin {
     await this.server?.stop();
   }
   registerCommands() {
-    this.addCommand({
-      id: "export-selection-image",
-      name: "Export selected cards as image",
+    for (const format of ["png", "pdf"]) this.addCommand({
+      id: format === "pdf" ? "export-selection-pdf" : "export-selection-image",
+      name: `Export selected cards as ${format === "pdf" ? "PDF" : "image"}`,
       checkCallback: (checking) => {
         const view = this.app.workspace.getActiveViewOfType(import_obsidian7.ItemView);
         const canvas = view?.getViewType() === "canvas" ? view.canvas : null;
         if (!canvas?.selection?.size) return false;
-        if (!checking) void this.exporter.run(canvas);
+        if (!checking) void this.exporter.run(canvas, format);
         return true;
       }
     });

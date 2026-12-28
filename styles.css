@@ -395,4 +395,15 @@ body[data-ac-editor="centered"] .cm-line { text-align: center; }
 .ac-exporting .ac-export-hidden { opacity: 0 !important; transition: none !important; }
 .ac-exporting :is(.canvas-background, .canvas-menu-container, .ac-style-panel, .ac-inline-popup, .ac-badge-agent) { display: none !important; }
 .ac-exporting-body .status-bar { visibility: hidden; }
+.ac-print { display: none; }
+@media print {
+  body.ac-printing { margin: 0 !important; padding: 0 !important; background: none !important; }
+  body.ac-printing > * { display: none !important; }
+  body.ac-printing > .ac-print { display: block !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ac-print .ac-print-parent { display: contents !important; }
+  .ac-print .ac-print-page { display: block !important; position: relative !important; inset: 0 !important; margin: 0 !important; overflow: hidden !important; break-inside: avoid; }
+  /* Blurred shadows would be stored as large pictures. */
+  .ac-print .ac-print-page { --shadow-stationary: 0 0 transparent !important; }
+  .ac-print .ac-print-page * { transition: none !important; animation: none !important; }
+}
 .ac-export-progress { flex: none; align-self: center; padding: 0 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); font-variant-numeric: tabular-nums; }

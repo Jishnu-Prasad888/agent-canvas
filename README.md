@@ -86,11 +86,14 @@ You can set the stroke and background colour, fill pattern, stroke width and str
 
 Styles are saved as extra fields in the `.canvas` file. Without this plugin, the cards look like normal cards.
 
-## Export as an image
+## Export as an image or PDF
 
-Select one or more cards, right-click and choose **Export as image** (or **Export selection as image**), then pick where to save the PNG. The image has only the selected cards and the arrows between them. Selecting a group includes the cards inside it.
+Select one or more cards, right-click and choose **Export as image** or **Export as PDF**, then pick where to save the file. It has only the selected cards and the arrows between them. Selecting a group includes the cards inside it.
 
-Images are saved at 4× size, or less for very large selections, in your current theme. Obsidian zooms around the canvas while it exports. Press Esc to cancel.
+- **PDF** keeps text and lines sharp at any zoom, in a small file. Use it for large diagrams. Web pages in cards are left out.
+- **Image** saves a PNG at 4× size, or less for large selections: at most 16384 px on a side and 170 megapixels in total, since many apps can't open more. Some image viewers shrink large pictures and make them look blurry.
+
+Both use your current theme. Obsidian zooms around the canvas while it exports an image. Press Esc to cancel.
 
 ## What agents can access
 
